@@ -33,7 +33,7 @@ Measured on 2026-12-14 on one Mac with a Max plan.
 | The limits are up to date when a turn ends | In both turns that moved them, Claude Code's own figures (`$.session.usage()`) already had those of the reply. In 5 turns, asking took 0 to 14 ms and sent no request |
 | Several sessions can write the same file | 6,000 saves from 2 sessions: none failed and none was ever half-written |
 
-Not known yet: what a reading looks like when a window resets or reaches 100%, with an API key, or on a Team or Enterprise account. A real install of the plugin is also untested.
+Not known yet: what a reading looks like when a window resets or reaches 100%, with an API key, or on a Team or Enterprise account.
 
 ## How it works
 
@@ -142,7 +142,7 @@ Points are in brackets. Total: 23.
 
 ### 4. The plugin [3]
 
-- [ ] First, a real install from a local copy of this repo, with your OK, to confirm its data folder, that it can write there without a permission prompt, and whether uninstalling deletes it. Waits for your OK. Tried so far in a separate configuration folder, without an account: the file is `plugins/data/bc-plan-limits-bc-herdr-subagents/plan-limits.json` inside Claude Code's folder, nothing asked for permission, updating keeps it and uninstalling deletes it.
+- [x] First, a real install from a local copy of this repo, with your OK, to confirm its data folder, that it can write there without a permission prompt, and whether uninstalling deletes it. The file is `plugins/data/bc-plan-limits-bc-herdr-subagents/plan-limits.json` inside Claude Code's folder. Updating keeps it and uninstalling deletes it.
 - [x] Saves a reading after each reply, in one atomic step. Claude Code doesn't wait for it, and a failed save is ignored.
 - [x] Reloading plugins in a session that has been idle doesn't replace a newer reading from another one.
 - [x] The newest reading wins when several sessions are open.
@@ -156,7 +156,7 @@ Points are in brackets. Total: 23.
 - [x] Used and remaining always add up to 100, also with decimals.
 - [x] The age and the time to reset move on together while Claude is idle, with one redraw a minute at most.
 - [x] The panel goes on reading when the computer's clock goes back, and never reads the limits file twice at once.
-- [ ] Copy puts the install command on the clipboard. The button hands Herdr the right command. Left: one click in the real panel, then paste.
+- [x] Copy puts the install command on the clipboard.
 
 ### 6. Review and documentation [2]
 
@@ -165,11 +165,13 @@ Points are in brackets. Total: 23.
 
 ### 7. Live check [2]
 
-- [ ] Model, effort, context and branch of real agents, compared with Claude Code's own output, including one in a worktree.
-- [ ] Plan limits match the status line.
-- [ ] The plugin is removed with a second session open, and the panel goes back to the install message.
-- [ ] Two sessions at once, and the light theme. Both were left over from v1.
-- [ ] Left open for 30 minutes with no errors in `herdr-app status`.
+- [x] Model, effort, context and branch of real agents, compared with Claude Code's own output, including one in a worktree.
+- [x] Plan limits match the status line.
+- [x] The plugin is removed with a second session open, and the panel goes back to the install message.
+- [x] Two sessions at once, and the light theme. Both were left over from v1.
+- [x] Left open for 30 minutes with no errors in `herdr-app status`.
+
+Seen live: when an agent ends without changing its worktree, Claude Code deletes that worktree and its name from the agent's metadata. The box then keeps the branch, without "worktree".
 
 ## Order
 
