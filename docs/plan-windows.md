@@ -1,0 +1,141 @@
+# bc-herdr-subagents: Windows plan
+
+Status: **approved 2026-12-15**, the day it was written. It brings the released v2 to Windows, before v3 ("Your messages") goes on. [plan-v2.md](plan-v2.md) still holds unless this plan says otherwise.
+
+## Goal
+
+On a Windows PC with Herdr and Claude Code, the panel shows the same as on a Mac: agents, details, branches, plan limits, model usage and settings.
+
+### In this release
+
+- Claude Code installed directly on Windows 10 or 11, with nothing else to install: no Git, WSL or newer PowerShell.
+- A shortcut for Windows: `Ctrl+Shift+A`.
+- A clear message when Herdr is set to use WSL.
+
+### Not in this release
+
+Claude Code inside WSL, which gets its own small release once it can be tested. Also v3's "Your messages", Linux desktops and ARM PCs. They may work, but nobody has checked.
+
+## What we know
+
+| Fact | Evidence |
+|---|---|
+| Herdr knows which session is in each tab | The terminal's `foreground.pid` is the name of a file in Claude Code's `sessions` folder. It matched 3 of 3 sessions on a Mac, and the only one on the test PC |
+| There is a second way | Going up from the Claude process through its parents. On the PC, the terminal was 1 step up, and listing the processes took 108 ms |
+| PowerShell 5.1 is enough | On the PC it started in about 120 ms, and accents and Chinese arrived intact |
+| Nothing else can be counted on | The PC has no PowerShell 7, Git or `sh` |
+| Windows refuses script files unless told otherwise | That is its default on home PCs. A program can allow them for one run, and a company's policy still wins |
+| Windows reports changes to transcripts | 13 changes seen in 20 seconds |
+| Session and agent files look the same | Same fields as on the Mac, except that the agents seen had no `finished` or `worktreeBranch` yet |
+| `pidDomain` holds the computer's name | It is `win32:` and the name. The mod doesn't need it, so it never reads it |
+
+Not known yet: the speed with large transcripts. The largest on the PC was 0.4 MB and took 10 ms, so 20 MB could take about half a second. Also several Claude tabs at once, `finished` and worktrees on Windows, and how antivirus programs react to the reader.
+
+## How it works
+
+```
+                  ┌─ macOS:   sh + awk scripts (as in v2) ─┐
+panel ─► reader ──┤                                        ├─► the same lines ─► the same panel
+                  └─ Windows: reader.ps1 ──────────────────┘
+```
+
+### Design decisions
+
+1. **One reader per system, with the same output.** The printed lines are the contract. Parsing, drawing and settings don't know which system they are on.
+2. **macOS doesn't change.** Its scripts and its way of finding the session stay as they are, so this release can't break them.
+3. **Windows uses one read-only PowerShell 5.1 script, a file in the mod's folder.** Anyone can open and read it. It isn't encoded, downloads nothing and compiles nothing, because antivirus programs distrust that.
+4. **The session comes from `foreground.pid`.** If that isn't a Claude session, for example with a shell inside another, the reader goes up from each Claude process to the tab's own process. It compares start times, so a reused process number can't show the wrong session. It never reads another process's environment or memory.
+5. **It opens files without locking them,** so Claude Code can go on writing, renaming and deleting them.
+6. **One PowerShell run per refresh, and only when something changed.** Herdr watches Claude Code's `sessions` and `projects` folders while the panel is visible, with a slow check in case a change is missed. Times and the "quiet" status move on without running anything.
+7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. Folders on network drives are asked separately, so one that doesn't answer can't hold up the rest.
+8. **v2's privacy rules hold.** Prompts, answers, commands and working folders stay inside the script, and error messages carry no paths.
+9. **The script is allowed for its own run only,** with PowerShell's `RemoteSigned` setting. Nothing on the PC changes. If a company's policy still forbids it, the panel says so and doesn't look for a way around.
+10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, if task 1 shows it can be done. It may have to read only what was added since the last time.
+
+### What the panel says
+
+| Situation | Shown |
+|---|---|
+| Herdr is set to use WSL | "The subagents panel doesn't support WSL yet." |
+| Scripts are forbidden on this PC | "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files." |
+| The script is blocked because it is marked as downloaded | How to unblock that one file |
+| Anything else | The same as in v2 |
+
+## Tasks
+
+Points are in brackets. Total: 28.
+
+### 1. Measure first [2]
+
+- [ ] On the PC, with made-up transcripts of 1, 20 and 75 MB: reading everything, reading only what was added, and both with PowerShell's start included.
+- [ ] If 0.5 s can't be met, stop and decide with the user.
+
+### 2. Separate the reader [3]
+
+- [ ] The collector asks a reader for lists, transcripts and branches, and doesn't build shell commands itself.
+- [ ] The printed lines are written down as a contract: line endings, paths, times, file identity, escapes and exit codes.
+- [ ] The same made-up sessions and expected lines can test both readers.
+- [ ] On macOS every existing test passes, and the scripts don't change.
+
+### 3. The Windows reader [8]
+
+- [ ] Gives the same results as the macOS reader for the same sessions: agents, status, model, effort, context, tokens and compactions.
+- [ ] Reads files that are being written, renamed or deleted, and half-written lines.
+- [ ] Accents, emoji, spaces, quotes and paths longer than 260 characters work, and so do sessions with 300 agents.
+- [ ] Branches are right in a repo, a subfolder, a submodule and a worktree, with `C:\`, `C:/` and relative `gitdir:` lines.
+- [ ] A network folder that doesn't answer doesn't hold up the rest.
+- [ ] It works with Windows' default settings, and each reason it can be blocked gives the right message.
+- [ ] A test proves that no prompt, working folder or computer name leaves the script.
+
+### 4. Find the session and refresh [5]
+
+- [ ] The right session with one Claude tab, two, none, after `/clear`, and with Claude started inside a second shell.
+- [ ] A process number reused by another program doesn't show an old session.
+- [ ] With Claude idle, PowerShell doesn't run more than once a minute. A change shows within 3 s, or 10 s in a transcript over 20 MB, and the last change is never left out.
+- [ ] Times and "quiet" move on with nothing running and Plan limits off.
+- [ ] Watching stops when the panel is hidden or closed, and copes with Claude Code's folders not existing yet.
+
+### 5. The panel on Windows [4]
+
+- [ ] The new messages, tested. With WSL on, nothing is run.
+- [ ] `Ctrl+Shift+A` opens and closes it on Windows. On the Mac, `Cmd+Shift+A` still does. People who install from the gallery get both, because Herdr has one shortcuts file for every system.
+- [ ] The installer works on Windows and macOS. The steps for people who install from the gallery work without Node or Git.
+- [ ] Plan limits finds the plugin's file, and the plugin installs, saves and uninstalls on Windows.
+
+### 6. Automated tests, review and documentation [3]
+
+- [ ] GitHub runs the tests on Windows too, with PowerShell 5.1 and Windows' default script setting.
+- [ ] Code review and security review, with their findings fixed.
+- [ ] README and RECIPE: supported systems, shortcut, what runs on Windows, and that WSL isn't supported yet.
+
+### 7. Live check on the PC [3]
+
+- [ ] Agents, model, effort, context and branch match Claude Code's own output, with an agent in a worktree and one that finished.
+- [ ] Two Claude tabs, the light and the dark theme, and Copy.
+- [ ] No console windows flash, and Windows Security doesn't complain.
+- [ ] Left open for 30 minutes with no errors in `herdr-app status`.
+- [ ] On the Mac, a quick look shows that nothing changed.
+
+## Order
+
+1 to 5, then you try it on the PC, then 6 and 7. The Windows tests on GitHub are set up during task 3, because nothing else here can run PowerShell 5.1.
+
+Work happens on the branch `feat/windows`, which starts from v2. From task 3 on, GitHub's Windows tests need it on GitHub as a draft pull request, and your PC gets it from there. Anyone can see it, but the gallery only offers `main`, so nobody gets this version until you approve merging it. v3 then continues on top, and its new script needs a Windows version too.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| PowerShell is slow with large transcripts | Measured first, in task 1 |
+| Antivirus blocks or slows the reader | A plain, readable script. Checked with Windows Security only: others are a known limit |
+| Two readers drift apart | The same tests run against both |
+| `foreground.pid` misses a Claude inside a second shell | Going up through the parent processes takes over |
+| The PC has a newer Herdr than the Mac | Its versions are noted in the live check |
+
+## Decided with the user
+
+On 2026-12-15:
+
+1. Windows goes before the rest of v3.
+2. Native Windows now, WSL in a later release.
+3. Tested on the user's own PC.
