@@ -29,6 +29,8 @@ Measured on 2026-12-15 on one Mac. Only shapes and counts were looked at, never 
 | Some slash commands leave no trace | 10 of 27 weren't in the transcript: `/exit`, `/plugin`, `/plugins` and `/remote-control`. All 11 `!` commands were |
 | `/clear` is recorded in the new session | It is that session's first entry |
 | Messages are few and short | At most 31 in one of the last 60 sessions. Half were under 45 characters and 99% under about 3,200. The longest found had 4,789 |
+| Not every marked message was typed | Herdr's `hc send` types messages from other terminals and agents into this one, as `<hc from="…">…</hc>`. 6 of 173 marked user lines were those |
+| Claude Code adds its own text to some | A long paste is between `<pasted_content id="…">` tags (4 messages), and a reminder can have a text block of its own (2) |
 | Messages can carry images | They are in the same line as the text, so a line can be very long |
 
 Not known yet: how to show exactly two lines of a message. Herdr's kit can shorten one line, but has no setting for two.
@@ -45,10 +47,10 @@ transcript (.jsonl) ──► prompts script ──► time, kind, text ──�
 2. **While it is off, no message text is read.** The script doesn't run. Turning the section off drops the text in every panel, hidden ones too, and discards a read that is still going.
 3. **It has its own script,** as branches do. If it fails or takes too long, only this section says so.
 4. **Only the main session's transcript.** A subagent's prompts are written by Claude, not by you.
-5. **The script picks the lines and passes on only the time, the kind and the text.** Folders, images and command output stay in the shell. An image shows as "Image".
-6. **What isn't known to be yours is left out.** A line needs the `human` mark or must start as one of the known command forms. The mark is checked first, so a message in which you typed one of those tags is still a message. A tool's output that contains them doesn't count.
-7. **Text is only ever text.** It is never run or turned into links, and control characters are removed, except line breaks and tabs.
-8. **Limits:** the latest 200 messages, and 10,000 bytes each as stored, where an accented letter takes 2. A longer one shows only its time and "Too long to show here", without Copy. That is the limit the current scanner already has, and no real message reached it.
+5. **The script picks the lines and passes on only the time, the kind and the text,** plus the number of images and whether the text is too long. Folders, images and command output stay in the shell. An image shows as "Image".
+6. **What isn't known to be yours is left out.** A line needs the `human` mark or must start as one of the known command forms. The mark is checked first, so a message in which you typed one of those tags is still a message. A tool's output that contains them doesn't count. A message that is wholly an `<hc from=…>` note is left out too: another terminal sent it.
+7. **Text is only ever text.** It is never run or turned into links, and control characters are removed, except line breaks and tabs. A paste shows without Claude Code's tags and the blank lines at the ends.
+8. **Limits:** the latest 200 messages, and 10,000 bytes each as stored, where an accented letter or a line break takes 2. A longer one shows only its time and "Too long to show here", without Copy. That is the limit the current scanner already has, and no real message reached it.
 9. **The text stays in memory.** It isn't saved, logged or put in error messages.
 10. **It reads again only when the transcript changes,** with v2's rule for large files.
 11. **The history is the session's.** It survives a compaction and a resume. After `/clear` it starts again, because that is a new session, and that first `/clear` isn't listed. Messages undone with a rewind stay in the list.
@@ -63,7 +65,7 @@ transcript (.jsonl) ──► prompts script ──► time, kind, text ──�
 | New message while one is open | The open one stays open |
 | Nothing typed yet | "Nothing typed in this session yet." |
 | No Claude in this tab | "No Claude Code session in this tab." |
-| It can't be read | "Can't read your messages." The rest of the panel goes on |
+| It can't be read, or nothing has the mark but there are messages that should | "Can't read your messages." The rest of the panel goes on |
 
 ## Files
 
@@ -87,16 +89,16 @@ Points are in brackets. Total: 18.
 
 ### 1. Read the messages [8]
 
-- [ ] A queued message stored twice would show once, told by its ID. Repeating the same text on purpose shows both.
-- [ ] The scripts from v2 give the same results with the extended scanner.
-- [ ] Finds normal messages, messages sent while Claude works, slash commands with their arguments, and `!` commands, in order.
-- [ ] Leaves out agent reports, notifications, reminders, compaction summaries, command output and subagent prompts.
-- [ ] Quotes, backslashes, accents, emoji and line breaks come out exactly as typed.
-- [ ] A tool result that contains a copy of a transcript adds nothing to the list.
-- [ ] A message with images keeps its text, and no image data leaves the shell.
-- [ ] The count matches a full JSON parse on 10 real sessions, comparing without printing any text.
-- [ ] Only time, kind and text leave the shell.
-- [ ] First load under 3 s. Refreshes under 0.3 s for transcripts up to 20 MB; larger ones are read less often, as in v2.
+- [x] A queued message stored twice would show once, told by its ID. Repeating the same text on purpose shows both.
+- [x] The scripts from v2 give the same results with the extended scanner.
+- [x] Finds normal messages, messages sent while Claude works, slash commands with their arguments, and `!` commands, in order.
+- [x] Leaves out agent reports, notifications, reminders, compaction summaries, command output and subagent prompts.
+- [x] Quotes, backslashes, accents, emoji and line breaks come out exactly as typed.
+- [x] A tool result that contains a copy of a transcript adds nothing to the list.
+- [x] A message with images keeps its text, and no image data leaves the shell.
+- [x] The count matches a full JSON parse on 10 real sessions, comparing without printing any text.
+- [x] Only time, kind and text leave the shell.
+- [x] First load under 3 s. Refreshes under 0.3 s for transcripts up to 20 MB; larger ones are read less often, as in v2.
 
 ### 2. Show them [5]
 
