@@ -38,6 +38,13 @@ export function duration(ms, exact = false) {
   return exact && seconds % 60 ? `${minutes}m ${seconds % 60}s` : `${minutes}m`;
 }
 
+/** "14:05" today, and "Dec 5, 14:05" on any other day. Nothing for a time that isn't known. */
+export function clock(at, now) {
+  if (!at) return "";
+  const date = new Date(at), day = date.toDateString(), time = [date.getHours(), date.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
+  return day === new Date(now).toDateString() ? time : `${day.slice(4, 10).replace(" 0", " ")}, ${time}`;
+}
+
 /** 950, 1.2k, 340k, 2.1M. */
 export function tokens(count) {
   if (count < 1000) return String(count);

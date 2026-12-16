@@ -137,11 +137,20 @@ Points are in brackets. Total: 23.
 
 ### 2. Show them [5]
 
-- [ ] First, try the two-line preview in Herdr, also with line breaks. If it can't be done well, show one line.
-- [ ] Every row of the table above, tested with made-up messages.
-- [ ] Copy gives the exact text, and only the button clicked says "Copied".
+- [ ] First, try the two-line preview in Herdr, also with line breaks. If it can't be done well, show one line. It's built, and waits for someone to look at it.
+- [x] Every row of the table above, tested with made-up messages.
+- [x] Copy gives the exact text, and only the button clicked says "Copied".
 - [ ] Scrolling works with the section in any position, with a long message open, at 280 to 1200 px wide.
-- [ ] Rows can be used from the keyboard and have accessible names, where Herdr allows it.
+- [ ] Rows can be used from the keyboard and have accessible names, where Herdr allows it. The names are tested. The keyboard has to be tried.
+
+Chosen while building it:
+
+- **A preview is cut at the height of two lines, without "…".** Herdr's kit can only put "…" after one line. Line breaks show as spaces.
+- **Several messages can be open.** If opening one closed another above it, the one you clicked would jump up.
+- **While the section is on, the whole panel scrolls,** and the chart has no scroll of its own. Otherwise opening a message would stretch the chart above it and push the message away.
+- **An open message stays listed** when newer ones push it out of the latest 5. "Show all 31" is in the heading, so it doesn't move. "Show last 5" closes what is open. With 200 messages it says "Show last 200", as there may be more.
+- **Times are "14:05" today and "Dec 5, 14:05" before,** by the computer's clock.
+- **An image alone, or a text that is too long, can't be clicked:** there is nothing more to show.
 
 ### 3. Off by default [1]
 

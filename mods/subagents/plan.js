@@ -8,7 +8,7 @@ const TOTAL = 70; // Room for "100% used".
 const INSET = 250; // The least bar width that fits the line below it.
 const BESIDE = 340; // The least panel width with the Copy button beside the command.
 
-/** `view` comes from limits(), plus `copied`. `onCopy(command, cx)` gets a click on Copy. */
+/** `view` comes from limits(), plus `copied`. `onCopy(id, command, cx)` gets a click on Copy. */
 export function plan({ message, command, copied, rows = [], note = "", hint }, width, t, font, last, onCopy) {
   const say = (text) => div().pt(4).text_color(t.muted).child(text);
   return v_flex().flex_none().pb(rows.length ? 6 : 12).child(head("Plan limits", note, t, last))
@@ -42,5 +42,5 @@ export function copyBox(id, command, copied, width, t, font, onCopy) {
   return (beside ? h_flex().items_start() : v_flex().items_end()).gap(8).mt(8).p(8).rounded(6).bg(t.chrome)
     .child(h_flex().when(beside, (el) => el.flex_1().min_w(0)).when(!beside, (el) => el.w_full()).flex_wrap().gap_x(7).px(2).py(3)
       .font_family(font).text_size(12).line_height("18px").children(command.split(" ").map((word) => div().max_w_full().child(word))))
-    .child(textButton(id, copied ? "Copied" : "Copy", t, (_event, cx) => onCopy(command, cx)));
+    .child(textButton(id, copied ? "Copied" : "Copy", t, (_event, cx) => onCopy(id, command, cx)));
 }

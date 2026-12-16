@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentName, contextText, duration, initials, modelLabel, replyFacts, replyText, statusText, tokens, toolText } from "../mods/subagents/labels.js";
+import { agentName, clock, contextText, duration, initials, modelLabel, replyFacts, replyText, statusText, tokens, toolText } from "../mods/subagents/labels.js";
+
+test("the time of a message: alone today, with its date on other days, and nothing if it isn't known", () => {
+  const at = (...time) => new Date(2026, ...time).getTime(), now = at(0, 10, 14, 30);
+  assert.deepEqual([at(0, 10, 0, 0), at(0, 10, 14, 5), at(0, 9, 23, 59), at(0, 5, 9, 7), new Date(2025, 11, 15, 12).getTime(), null].map((time) => clock(time, now)),
+    ["00:00", "14:05", "Jan 9, 23:59", "Jan 5, 09:07", "Dec 15, 12:00", ""]);
+});
 
 test("agent types get a short name and two initials", () => {
   const label = (type) => [agentName(type), initials(agentName(type))];

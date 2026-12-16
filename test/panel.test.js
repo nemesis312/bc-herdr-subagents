@@ -28,6 +28,7 @@ function element(path) {
 }
 export class View {}
 export const div = () => element(), h_flex = div, v_flex = div, svg = element;
+export const Button = { new: (id) => element().id(id) };
 export const PathBuilder = { stroke: div };
 globalThis.window = { paint_path: div };
 
@@ -517,6 +518,137 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     answer(P(1, SECRET));
     await reading;
     assert.deepEqual([holds(one.draw(), SECRET), one.view.session.collector.prompts.state], [false, null]);
+  });
+
+  /** A panel with the section on and these messages. `say` gives it others. */
+  async function typing(lines, options) {
+    turn(true);
+    const one = new Panel(options);
+    const say = async (next) => { one.typed = next; one.stamp++; (await one.read()).draw(); };
+    one.draw();
+    await say(lines);
+    return Object.assign(one, { say });
+  }
+  const idOf = (seconds) => `${new Date(START + seconds * 1000).toISOString()}#0`;
+  const listed = (one) => all(one.root).map(({ calls }) => calls.id?.[0]).filter((id) => id?.startsWith("message-")).map((id) => (Date.parse(id.slice(8, -2)) - START) / 1000);
+  const row = (one, seconds) => find(one.root, `message-${idOf(seconds)}`), copyOf = (one, seconds) => find(one.root, `copy-${idOf(seconds)}`);
+  const many = (count) => Array.from({ length: count }, (_, i) => P(i + 1, `Message ${i + 1}.`)).join("");
+  const clockOf = (seconds) => new Date(START + seconds * 1000).toTimeString().slice(0, 5);
+
+  test("the latest 5 messages with their times, all of them, and back", async () => {
+    const one = await typing(many(31));
+    assert.deepEqual(listed(one), [31, 30, 29, 28, 27]);
+    assert.equal(text(row(one, 31)), `Message 31.${clockOf(31)}`);
+    assert.equal(text(find(one.root, "all-messages")), "Show all 31");
+    one.click("all-messages");
+    assert.deepEqual([listed(one).length, listed(one).at(-1), text(find(one.root, "all-messages"))], [31, 1, "Show last 5"]);
+    one.click("all-messages");
+    assert.equal(listed(one).length, 5);
+    await one.say(many(5));
+    assert.equal(find(one.root, "all-messages"), undefined);
+  });
+
+  test("a click opens a message and another closes it, and Copy gives its exact text", async () => {
+    const WHOLE = 'First "line"\n\n\tthen <b>this</b> https://example.com/' + "x".repeat(3000), one = await typing(P(1, JSON.stringify(WHOLE).slice(1, -1).replaceAll('\\"', "\u0001")) + P(2, "Other"));
+    const isOpen = () => text(row(one, 1)).length > 2000;
+    assert.deepEqual([isOpen(), copyOf(one, 1)], [false, undefined]);
+    assert.match(text(row(one, 1)), /^First "line" then <b>this<\/b> https/);
+    const [words] = row(one, 1).kids;
+    assert.deepEqual([words.calls.max_h[0], words.calls.line_height[0], "overflow_hidden" in words.calls, words.calls.min_w[0]], [36, "18px", true, 0], "two lines");
+    one.click(`message-${idOf(1)}`);
+    assert.equal(text(row(one, 1)), WHOLE.replace("\t", "    "));
+    assert.ok(!("max_h" in row(one, 1).kids[0].calls));
+    assert.equal(find(row(one, 1), `copy-${idOf(1)}`), undefined, "a click on Copy isn't one on the message");
+    one.click(`copy-${idOf(1)}`);
+    assert.deepEqual([one.copied, isOpen()], [[WHOLE], true]);
+    one.click(`message-${idOf(1)}`);
+    assert.deepEqual([isOpen(), copyOf(one, 1)], [false, undefined]);
+  });
+
+  test("only the button that was clicked says Copied", async () => {
+    const one = await typing(P(1, "Same") + P(2, "Same"));
+    for (const seconds of [1, 2]) one.click(`message-${idOf(seconds)}`);
+    const labels = () => [copyOf(one, 1), copyOf(one, 2), find(one.root, "copy-install")].map(text);
+    for (const [id, said] of [[`copy-${idOf(1)}`, ["Copied", "Copy", "Copy"]], [`copy-${idOf(2)}`, ["Copy", "Copied", "Copy"]], ["copy-install", ["Copy", "Copy", "Copied"]]]) {
+      one.click(id);
+      assert.deepEqual(labels(), said);
+    }
+    one.later.at(-1)(one.cx);
+    one.draw();
+    assert.deepEqual(labels(), ["Copy", "Copy", "Copy"]);
+  });
+
+  test("an open message stays open when others arrive, and is forgotten with another session", async () => {
+    const one = await typing(many(5));
+    one.click(`message-${idOf(1)}`);
+    await one.say(many(9));
+    assert.deepEqual([listed(one), Boolean(copyOf(one, 1))], [[9, 8, 7, 6, 5, 1], true]);
+    one.data = { ...session(), session: { id: "other", startedAt: START, status: "idle" } };
+    await one.say(many(6));
+    assert.deepEqual([listed(one), copyOf(one, 1)], [[6, 5, 4, 3, 2], undefined]);
+  });
+
+  test("another session's messages are gone before its own are read", async () => {
+    const one = await typing(P(1, SECRET));
+    let answer;
+    one.typed = new Promise((done) => { answer = done; });
+    one.data = { ...session(), session: { id: "other", startedAt: START, status: "idle" } };
+    const reading = one.read();
+    while (one.asks.length < 2) await new Promise(setImmediate);
+    assert.ok(!holds(one.draw(), SECRET) && has(one, "Loading…"));
+    answer(P(1, "Mine"));
+    await reading;
+    assert.ok(has(one.draw(), "Mine"));
+  });
+
+  test("commands are in the terminal's font, and images and long texts say what they are", async () => {
+    const one = await typing(P(1, "/model opus", { kind: "command" }) + P(2, "!ls -a", { kind: "shell" }) + P(3, "Look", { images: 2 }) + P(4, "", { images: 1 }) + P(5, "", { long: 1 }) + "P\t\tmessage\t0\t0\tNo time\n");
+    one.click("all-messages");
+    const font = (seconds) => row(one, seconds).kids[0].calls.font_family?.[0];
+    assert.deepEqual([1, 2, 3].map((seconds) => [text(row(one, seconds)), font(seconds)]), [[`/model opus${clockOf(1)}`, "JetBrains Mono"], [`!ls -a${clockOf(2)}`, "JetBrains Mono"], [`Look${clockOf(3)}2 images`, undefined]]);
+    assert.ok(has(one, `Too long to show here${clockOf(5)}Image${clockOf(4)}Look`));
+    assert.deepEqual([row(one, 4), row(one, 5)], [undefined, undefined], "nothing to open or copy");
+    assert.equal(text(find(one.root, "message-#0")), "No time");
+    one.click("message-#0");
+    assert.ok(has(one, "No timeCopy"));
+  });
+
+  test("what Your messages says without any, and the rest goes on", async () => {
+    const says = (one, words) => assert.ok(has(one, words) && has(one, "Plan limits") && has(one, "Model usage"), words);
+    const one = await typing("");
+    says(one, "Nothing typed in this session yet.");
+    one.typed = null;
+    for (let i = 0; i < 3; i++) { one.stamp++; now += 10000; (await one.read()).draw(); }
+    says(one, "Can't read your messages.");
+    assert.ok(find(one.root, "box-main"));
+    claude = false;
+    says(await typing(""), "No Claude Code session in this tab.");
+  });
+
+  test("with Your messages on, the whole panel scrolls, so opening one moves nothing above it", async () => {
+    for (const order of [["messages", "agents", "limits", "usage"], ["agents", "limits", "usage", "messages"]]) for (const width of [280, 1200]) {
+      const one = await typing(P(1, "x".repeat(5000)), { width, height: 900 });
+      setShared("subagents.sections", order.map((id) => ({ id, on: true })));
+      one.draw();
+      const check = () => { assert.equal(one.whole, true); assert.equal(find(one.root, "subagents-chart"), undefined); };
+      check();
+      one.click(`message-${idOf(1)}`);
+      Object.assign(one, { above: 2000, below: 2000, dirty: true });
+      one.draw();
+      check();
+      assert.ok(all(find(one.root, "subagents-body")).every(({ calls }, i) => !i || !Object.keys(calls).some((call) => /scroll/.test(call))), "nothing inside scrolls");
+      turn(false);
+      Object.assign(one, { above: 36, below: 90, dirty: true });
+      one.draw();
+      assert.equal(one.whole, false, "a chart can scroll by itself again");
+    }
+  });
+
+  test("a screen reader hears which message a button is for", async () => {
+    const one = await typing(P(1, "Fix this")), heard = (node) => node.calls.accessibility_label[0];
+    assert.equal(heard(row(one, 1)), `Open message from ${clockOf(1)}: Fix this`);
+    one.click(`message-${idOf(1)}`);
+    assert.deepEqual([heard(row(one, 1)), heard(copyOf(one, 1))], [`Close message from ${clockOf(1)}: Fix this`, `Copy message from ${clockOf(1)}`]);
   });
 
   test("a hidden panel doesn't read what was typed, also if it's hidden while it reads the agents", async () => {

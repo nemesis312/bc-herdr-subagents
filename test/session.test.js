@@ -41,6 +41,20 @@ test("the selection and the open boxes last as long as the session", () => {
   assert.deepEqual(state(), ["main", [], null, true]);
 });
 
+test("the messages that are open last as long as the session, and go when the section is turned off", () => {
+  let on = true;
+  const all = new Sessions(() => ({ showMessages: (is) => is !== on && ((on = is), true) })), session = all.get("t5"), state = () => [session.opened.size, session.showsAll];
+  const show = () => { session.opened.add("1"); session.showsAll = true; };
+  session.take(ok("a"));
+  show();
+  for (const result of [ok("a"), { state: "unreadable" }, ok("a")]) session.take(result);
+  assert.deepEqual([all.showMessages(true), state()], [false, [1, true]]);
+  session.take(ok("b"));
+  assert.deepEqual(state(), [0, false]);
+  show();
+  assert.deepEqual([all.showMessages(false), all.showMessages(false), state()], [true, false, [0, false]]);
+});
+
 test("each reason why Windows can't read a session has its words, and the rest say the same as ever", () => {
   const CANT_READ = "Can't read this session.";
   assert.equal(new Sessions(() => "wsl").get("t5").message, "The subagents panel doesn't support WSL yet.");

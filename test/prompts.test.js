@@ -5,7 +5,7 @@ import { appendFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { Collector } from "../mods/subagents/collect.js";
-import { clean, parsePrompts, Prompts } from "../mods/subagents/prompts.js";
+import { clean, history, parsePrompts, preview, Prompts } from "../mods/subagents/prompts.js";
 import { NEW, PROJECT, SECRET, SIDE, START, calls, folder, home, lines, main, meta, outputs, register, transcript as agent, write } from "./made-up.js";
 import { CANT_LOCK, Reader, claude, exec, lock, startClaudes } from "./system.js";
 
@@ -351,6 +351,27 @@ test("messages that can't be understood leave the agents alone", async () => {
     await c.readMessages();
     assert.deepEqual([c.prompts.state, c.result.state, c.result.agents.length, c.left.failed], ["unreadable", "ok", 1, false]);
   }
+});
+
+test("a preview has no line breaks or wide gaps, and never half a character", () => {
+  assert.equal(preview("\n\n  Fix\n\n\n\tthis   now \n"), "Fix this now");
+  assert.equal(preview("a".repeat(999) + "😀"), "a".repeat(999));
+  assert.equal(preview(" ".repeat(5000) + "late"), "late");
+});
+
+test("what the section says for each state", () => {
+  const say = (session) => history({ opened: new Set(), showsAll: false, ...session }, START);
+  const of = (state, session) => say({ collector: { prompts: { state, messages: [] } }, ...session }).message;
+  assert.equal(say({ collector: null, message: "No Claude Code session in this tab." }).message, "No Claude Code session in this tab.");
+  assert.equal(of(null, { message: "No Claude Code session in this tab." }), "No Claude Code session in this tab.", "Claude was closed");
+  assert.deepEqual([of(null, { message: null }), of(null, { message: "Loading…" })], ["Loading…", "Loading…"], "the first read");
+  assert.equal(of("empty", { message: null }), "Nothing typed in this session yet.");
+  assert.deepEqual([of("unreadable", { message: null }), of(null, { message: "Windows blocked a file:", unreadable: true })], Array(2).fill("Can't read your messages."));
+});
+
+test("the button counts the messages, and says so when there may be more than those", () => {
+  const label = (count, showsAll = false) => history({ collector: { prompts: { state: "ok", messages: Array.from({ length: count }, (_, i) => ({ id: `${i}`, at: null, kind: "message", images: 0, text: "x" })) } }, opened: new Set(), showsAll }, START).toggle;
+  assert.deepEqual([label(5), label(6), label(31), label(200), label(31, true)], ["", "Show all 6", "Show all 31", "Show last 200", "Show last 5"]);
 });
 
 // From here on, when the reader runs the script, with a made-up one and a made-up clock.

@@ -1,6 +1,11 @@
-// What you typed in a session: the only text of yours the mod takes from a transcript. It stays in this object, and never
-// goes into an error. When to read is decided here, and how is the reader's business. No Herdr imports, so Node can test it.
+// What you typed in a session: the only text of yours the mod takes from a transcript. It stays in memory: here, and in what
+// the panel draws of it. It never goes into an error. When to read is decided here, and how is the reader's business. No Herdr imports, so Node can test it.
 import { BIG, BIG_MS, EXEC_MS, FAILURES, RUN_MS, decode } from "./collect.js";
+import { clock } from "./labels.js";
+
+const LATEST = 5; // Shown before "Show all".
+const KEPT = 200; // The scripts give no more than these, so there may be others.
+const PREVIEW = 1000; // More characters than fit in two lines of the widest panel.
 
 // Claude Code puts a long paste between two tags with the same ID, and blank lines around them. It hides the tags too.
 const PASTE = /<pasted_content id="([0-9a-f]+)">\n([^]*?)\n?<\/pasted_content id="\1">/g;
@@ -25,6 +30,29 @@ export function parsePrompts(stdout) {
     messages.push({ id: `${time}#${same}`, at: Date.parse(time) || null, kind, images: Number(images), text });
   }
   return messages.reverse();
+}
+
+/** The start of a text for its preview, where line breaks and wide gaps would waste the room. */
+export const preview = (text) => text.trimStart().slice(0, PREVIEW).replace(/\s+/g, " ").replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+
+/** What the section says: a `message`, or `rows` and the label of the button that shows more or fewer, if it's needed.
+ *  A row has a `note` instead of its `start` if it can't open, and its `text` only while it's open. `copied` is the ID of
+ *  a button. */
+export function history({ collector, message, unreadable, opened, showsAll }, now, copied) {
+  const { state = null, messages = [] } = collector?.prompts ?? {};
+  if (state === "unreadable" || (!state && unreadable)) return { message: "Can't read your messages." };
+  if (state === "empty") return { message: "Nothing typed in this session yet." };
+  if (!state) return { message: message ?? "Loading…" };
+  const count = messages.length;
+  return {
+    toggle: count <= LATEST ? "" : showsAll ? `Show last ${LATEST}` : `Show ${count < KEPT ? "all" : "last"} ${count}`,
+    // An open one stays when newer ones push it out of the latest.
+    rows: messages.filter(({ id }, i) => showsAll || i < LATEST || opened.has(id)).map(({ id, at, kind, images, text }) => {
+      const time = clock(at, now), pictures = images > 1 ? `${images} images` : images ? "Image" : "";
+      if (!text) return { id, time, pictures: text === null ? pictures : "", note: text === null ? "Too long to show here" : pictures };
+      return { id, time, pictures, start: preview(text), text: opened.has(id) ? text : null, isCode: kind !== "message", copied: copied === `copy-${id}` };
+    }),
+  };
 }
 
 export class Prompts {

@@ -7,11 +7,13 @@ import { usageBars } from "./bars.js";
 import { chart, details } from "./chart.js";
 import { Collector } from "./collect.js";
 import { head, textButton } from "./head.js";
+import { drawHistory } from "./history.js";
 import { agentName, branchOf, initials, modelLabel, replyFacts, replyText, statusText, tokens, toolText } from "./labels.js";
-import { FILE, INSTALL, limits } from "./limits.js";
+import { FILE, limits } from "./limits.js";
 import { buildTree, foldTree, usageByModel } from "./model.js";
 import { place, scrollsWhole } from "./place.js";
 import { copyBox, plan } from "./plan.js";
+import { history } from "./prompts.js";
 import { MacReader } from "./reader-mac.js";
 import { WindowsReader } from "./reader-windows.js";
 import { readSections } from "./sections.js";
@@ -66,7 +68,7 @@ export default class Subagents extends View {
     this.terminal = null; // Nothing looked up yet. Without a Claude it becomes undefined.
     this.session = { message: "Loading…", open: new Set() };
     this.limits = { at: 0, reading: false, text: undefined }; // `text` is what limits() takes.
-    this.copied = null; // The last click on a Copy button, as { command }.
+    this.copied = null; // The last click on a Copy button, as { id }. It has no text, which may be one of your messages.
     this.settingsOpen = false;
     this.above = this.below = 0; // The heights of what is drawn above and below the chart.
     if (checking()) return;
@@ -142,9 +144,9 @@ export default class Subagents extends View {
     });
   }
 
-  copy(command, cx) {
-    cx.write_to_clipboard(command);
-    const click = (this.copied = { command });
+  copy(id, text, cx) {
+    cx.write_to_clipboard(text);
+    const click = (this.copied = { id });
     this.update(cx);
     cx.timer.after(REFRESH_MS, (cx) => {
       if (this.copied !== click) return; // A later click has its own time.
@@ -167,14 +169,16 @@ export default class Subagents extends View {
     this.sessions.showMessages(shows("messages"));
     // Sections that are off are left out, so they never cause a redraw.
     const agents = shows("agents") ? (data ? this.describe(data) : { message, problem, ...this.help(problem) }) : null;
-    // Without a chart it always scrolls, which says nothing about the room for one.
-    const was = Boolean(this.view?.agents?.tree) && this.view.whole;
+    // Without a chart it always scrolls, which says nothing about the room for one. It does with your messages too: opening
+    // one would otherwise stretch the chart above it, and move the message away.
+    const was = Boolean(this.view?.agents?.tree) && !this.view.messages && this.view.whole;
     const view = {
       width, sections, agents,
       settingsOpen: this.settingsOpen,
-      limits: shows("limits") ? { ...limits(this.limits.text, Date.now(), systemOf(window(), settings()) !== null), copied: this.copied?.command === INSTALL } : null,
+      limits: shows("limits") ? { ...limits(this.limits.text, Date.now(), systemOf(window(), settings()) !== null), copied: this.copied?.id === "copy-install" } : null,
       usage: shows("usage") ? { bars: usageBars(data ? this.models(data) : [], width), none: data ? "No tokens yet" : "No tokens to show" } : null,
-      whole: scrollsWhole(height, this.above + this.below, agents?.tree ? place(agents.tree, width).height : 0, was),
+      messages: shows("messages") ? history(this.session, Date.now(), this.copied?.id) : null,
+      whole: shows("messages") || scrollsWhole(height, this.above + this.below, agents?.tree ? place(agents.tree, width).height : 0, was),
     };
     const key = JSON.stringify(view);
     if (key === this.key) return false;
@@ -187,7 +191,7 @@ export default class Subagents extends View {
   help(problem) {
     if (!STEPS[problem]) return {};
     const folder = modFolder();
-    return { steps: STEPS[problem], folder, copied: this.copied?.command === folder };
+    return { steps: STEPS[problem], folder, copied: this.copied?.id === "copy-folder" };
   }
 
   models(data) {
@@ -240,6 +244,19 @@ export default class Subagents extends View {
     this.update(cx);
   }
 
+  openMessage(id, cx) {
+    const { opened } = this.session;
+    if (!opened.delete(id)) opened.add(id);
+    this.update(cx);
+  }
+
+  toggleMessages(cx) {
+    const { session } = this, all = !session.showsAll;
+    session.foldMessages();
+    session.showsAll = all;
+    this.update(cx);
+  }
+
   toggleSettings(cx) {
     this.settingsOpen = !this.settingsOpen;
     this.update(cx);
@@ -254,7 +271,7 @@ export default class Subagents extends View {
   render() {
     if (this.overlay) return div();
     this.look(); // Another panel may have changed the sections.
-    const t = theme(), { view } = this;
+    const t = theme(), font = settings().font_family ?? "JetBrains Mono", { view } = this;
     // Sizes are in window pixels. A new zoom changes these two, so they are measured again.
     const measured = (set) => (size, cx) => { set(size.height / settings().zoom); this.update(cx); };
     const root = v_flex().id("subagents").size_full().min_h(0).overflow_hidden().bg(t.surface).text_color(t.foreground).text_size(13)
@@ -268,9 +285,11 @@ export default class Subagents extends View {
     const button = settingsButton(settingsOpen, t, (_event, cx) => this.toggleSettings(cx));
     const draw = {
       agents: (last) => this.agentsHead(agents, view.width, t, last),
-      limits: (last) => plan(view.limits, view.width, t, settings().font_family ?? "JetBrains Mono", last, (command, cx) => this.copy(command, cx)),
+      limits: (last) => plan(view.limits, view.width, t, font, last, (...click) => this.copy(...click)),
       usage: (last) => usage(view.usage, t, last),
-      messages: (last) => head("Your messages", "", t, last),
+      messages: (last) => drawHistory(view.messages, t, font, last, {
+        onOpen: (id, cx) => this.openMessage(id, cx), onToggle: (cx) => this.toggleMessages(cx), onCopy: (...click) => this.copy(...click),
+      }),
     };
     // The button is at the top, whatever comes first there.
     const drawn = shown.map((id, i) => draw[id](i || settingsOpen ? [] : [button]).when(i > 0, (el) => el.border_t(1).border_color(t.border)));
@@ -293,7 +312,7 @@ export default class Subagents extends View {
     if (message) return v_flex().flex_none().pb(12).child(head("Agents", "", t, last)).child(div().px(12).py(4).text_color(t.dim).child(message))
       .children(steps.map((step, i) => v_flex().px(12).py(4)
         .child(h_flex().items_start().gap(8).child(div().flex_none().text_color(t.muted).child(`${i + 1}.`)).child(div().flex_1().min_w(0).child(step)))
-        .when(i === 0, (el) => el.child(copyBox("copy-folder", folder, copied, width, t, settings().font_family ?? "JetBrains Mono", (command, cx) => this.copy(command, cx))))));
+        .when(i === 0, (el) => el.child(copyBox("copy-folder", folder, copied, width, t, settings().font_family ?? "JetBrains Mono", (...click) => this.copy(...click))))));
     return v_flex().flex_none().child(head("Agents", counts || "No subagents yet", t,
       [...(canFold ? [textButton("fold-done", "Fold done", t, (_event, cx) => this.foldDone(cx))] : []), ...last]));
   }
