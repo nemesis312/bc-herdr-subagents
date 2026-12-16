@@ -99,6 +99,86 @@ test("one failed parallel read doesn't throw away the others", async () => {
   assert.deepEqual(calls, ["list", [`./${PROJECT}/${NEW}/subagents/agent-a1.jsonl`]]);
 });
 
+/** A Mac made of numbers that reads `speed` bytes per second in each of its processes, and says nothing about the files of
+ *  a run that had no time for all of them, as Herdr does. `files` has the size of each, by agent or "main". */
+function slowMac(files, speed = 100e6) {
+  const mac = { now: 1e12, files, reads: [], version: 1, broken: null, session: NEW };
+  const path = (id) => (id === "main" ? `./-p/${mac.session}.jsonl` : `./-p/${mac.session}/subagents/agent-${id}.jsonl`);
+  const waits = [];
+  const exec = (_command, [, script, , , ...args], { timeout }) => {
+    if (script === LIST) {
+      const rows = Object.entries(mac.files).flatMap(([id, size]) => [`F ${size}:${mac.version}:1 ${path(id)}`, ...(id === "main" ? [] : [`F 9:9:9 ${path(id).replace("jsonl", "meta.json")}`, `A\t${path(id).replace("jsonl", "meta.json")}\tExplore\tTask\t\t\t\t\t`])]);
+      return Promise.resolve({ code: 0, stdout: [`S\t${mac.session}\t1\tcli\tidle`, ...(args[1] ? rows : []), ""].join("\n") });
+    }
+    if (script === BRANCH) return Promise.resolve({ code: 0, stdout: "main\n" });
+    mac.reads.push(args);
+    if (args.some((each) => each === mac.broken)) return Promise.reject(new Error("broken"));
+    const took = args.reduce((sum, each) => sum + Object.entries(mac.files).find(([id]) => path(id) === each)[1], 0) / speed * 1000;
+    return new Promise((done, fail) => waits.push({ at: mac.now + Math.min(took, timeout), end: () => (took > timeout ? fail(new Error("timeout")) :
+      done({ code: 0, stdout: args.map((each) => `T\t${each}\t\t\t0\t\t\tclaude-a\thigh\t5\t0\nU\t${each}\tclaude-a\t${mac.version}\t0\t0\t0\n`).join("") })) }));
+  };
+  const c = new Collector({ now: () => mac.now, reader: new MacReader({ home: "/h", now: () => mac.now, exec }) });
+  /** One refresh, with the clock moving to the end of each run. */
+  mac.collect = async () => {
+    let over = false;
+    const result = c.collect("t1c").finally(() => { over = true; });
+    for (;;) {
+      await new Promise((done) => setImmediate(done));
+      if (over) break;
+      waits.sort((a, b) => a.at - b.at);
+      const next = waits.shift();
+      mac.now = Math.max(mac.now, next.at);
+      next.end();
+    }
+    mac.now += 2000;
+    return result;
+  };
+  mac.path = path;
+  return mac;
+}
+
+test("a first load too big for one run says it's loading, and goes on", async () => {
+  // One that takes nearly all the time on its own, and more small ones than fit behind the others.
+  for (const files of [{ main: 900e6, ...Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`a${n}`, 90e6])) }, Object.fromEntries([["main", 50e6], ...Array.from({ length: 100 }, (_, n) => [`b${n}`, 80e6])])]) {
+    const mac = slowMac(files), states = [];
+    for (let run = 0; run < 6; run++) states.push((await mac.collect()).state);
+    const loading = states.indexOf("ok");
+    assert.ok(loading > 0 && states.slice(0, loading).every((state) => state === "loading") && states.slice(loading).every((state) => state === "ok"), `${states}`);
+  }
+});
+
+test("a first load that gets nowhere fails, also after it got somewhere", async () => {
+  const never = slowMac({ main: 2000e6 });
+  for (let run = 0; run < 4; run++) assert.deepEqual(await never.collect(), { state: "unreadable" });
+  const some = slowMac({ main: 2000e6, a1: 1000 }), states = [];
+  for (let run = 0; run < 4; run++) {
+    states.push((await some.collect()).state);
+    some.files = { ...some.files, a1: some.files.a1 + 1 }; // Reading this one again isn't progress.
+  }
+  assert.deepEqual(states, ["loading", "unreadable", "unreadable", "unreadable"]);
+});
+
+test("a first load where a read fails for another reason isn't only loading", async () => {
+  const mac = slowMac({ main: 2000e6, a1: 1000, a2: 1000 });
+  mac.broken = mac.path("a1");
+  assert.deepEqual(await mac.collect(), { state: "unreadable" });
+});
+
+test("only the first load is split and can be loading: afterwards a run with no time fails as ever", async () => {
+  const mac = slowMac({ main: 50e6, a1: 1000 }), first = await mac.collect();
+  assert.equal(first.state, "ok");
+  assert.equal(mac.reads.length, 2, "one that isn't big is read as ever, one run for each group");
+  mac.reads.length = 0;
+  mac.files = { main: 50e6, a1: 1001, a2: 2000e6 };
+  const states = [];
+  for (let run = 0; run < 4; run++) states.push((await mac.collect()).state);
+  assert.deepEqual(states, ["ok", "ok", "unreadable", "unreadable"]);
+  assert.deepEqual(mac.reads, [[mac.path("a2")], [mac.path("a1")], ...Array(3).fill([mac.path("a2")])]);
+  // After /clear, the new session has a first load of its own.
+  mac.session = SIDE;
+  assert.equal((await mac.collect()).state, "loading");
+});
+
 test("a program left behind ends on its own", async () => {
   const left = (script) => new Promise((done) => {
     const endless = script.replace(/awk '/, "awk 'BEGIN { while (1) x++ } ");
