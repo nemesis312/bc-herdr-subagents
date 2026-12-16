@@ -665,10 +665,10 @@ test("a run that never ends, a PC that sleeps and a clock that changes don't sto
 
 /** A panel for one terminal, as main.js has it, with Node's watcher instead of Herdr's. */
 function realPanel(terminal, terminals) {
-  const runs = [], watchers = new Set(), processes = () => processesOf(terminal, terminals());
+  const runs = [], watchers = new Set(), processes = () => processesOf(terminal, terminals()), now = () => panel.frozen ?? Date.now();
   // With "/" in the middle, as Herdr's appHome() and home() are joined in main.js.
-  const reader = new WindowsReader({ script: SCRIPT.replace(/\\mods\\subagents\\reader\.ps1$/, "/mods/subagents/reader.ps1"), pids: processes, exec: (...args) => { runs.push(Date.now()); return exec(...args); } });
-  const pace = new Pace({ processes, collector: new Collector({ reader }) });
+  const reader = new WindowsReader({ script: SCRIPT.replace(/\\mods\\subagents\\reader\.ps1$/, "/mods/subagents/reader.ps1"), pids: processes, now, exec: (...args) => { runs.push(Date.now()); return exec(...args); } });
+  const pace = new Pace({ processes, now, collector: new Collector({ reader, now }) });
   const watch = (path) => {
     let watcher;
     const promise = new Promise((done, fail) => {
@@ -678,14 +678,15 @@ function realPanel(terminal, terminals) {
     }).finally(() => { watcher?.close(); watchers.delete(watcher); });
     return Object.assign(promise, { cancel: () => { watcher?.close(); watchers.delete(watcher); } });
   };
-  const follow = new Watch({ watch, folders: { sessions: `${home}/.claude/sessions`, projects: `${home}/.claude/projects` }, paces: () => [pace] });
-  const panel = { runs, watchers, result: null, stop: () => { clearInterval(timer); follow.stop(); } };
+  const follow = new Watch({ watch, folders: { sessions: `${home}/.claude/sessions`, projects: `${home}/.claude/projects` }, paces: () => [pace], now });
+  // `frozen` is the time while its clock stands still. Then only a change starts a run, and none of the checks now and then.
+  const panel = { runs, watchers, result: null, frozen: null, isQuiet: () => !pace.run && pace.wanted === null, stop: () => { clearInterval(timer); follow.stop(); } };
   const timer = setInterval(() => {
     if (follow.isDue(pace, (job) => job())) pace.collect(terminal).then((result) => { panel.result = result ?? panel.result; });
   }, 100);
-  /** Waits until the panel says so. */
+  /** Waits until the panel says so. How long that takes depends on the PC, so this only ends a test that would never end. */
   panel.until = async (is, why) => {
-    for (const end = Date.now() + 20000; !(panel.result && is(panel.result));) {
+    for (const end = Date.now() + 120000; !(panel.result && is(panel.result));) {
       assert.ok(Date.now() < end, `${why}: ${JSON.stringify(panel.result)?.slice(0, 300)}`);
       await new Promise((done) => setTimeout(done, 50));
     }
@@ -701,22 +702,26 @@ test("real: one Claude tab, two, none, and after /clear", real, async (t) => {
   const one = realPanel("t1c", terminals), panels = [one];
   try {
     await one.until(({ state }) => state === "unreadable", "Claude Code's folders don't exist yet");
-    register(claude());
+    // Not busy, as then their branches would be looked up every 30 s.
+    register(claude(), { status: "idle" });
     main(lines(said("msg_1", 1, usage(1))));
     await one.until(isOf(NEW, 1), "they appear");
-    register(other(), { sessionId: SIDE });
+    register(other(), { sessionId: SIDE, status: "idle" });
     main(lines(said("msg_1", 1, usage(5))), SIDE);
     const two = realPanel("t2", terminals), none = realPanel("t3", terminals);
     panels.push(two, none);
     await two.until(isOf(SIDE, 5), "two tabs, each with its own");
     await none.until(({ state }) => state === "none", "a tab without Claude");
-    await sleep(8000); // What is left of the changes above.
+    // What is left of the changes above.
+    for (let quiet = 0; quiet < 40; quiet++) { if (!panels.every((panel) => panel.isQuiet())) quiet = 0; await sleep(100); }
+    two.frozen = none.frozen = Date.now();
     const runs = panels.map((panel) => panel.runs.length), started = Date.now();
     main(lines(said("msg_1", 1, usage(1)), said("msg_2", 2, usage(2))));
     await one.until(isOf(NEW, 3), "a change");
     t.diagnostic(`a change showed after ${Date.now() - started} ms`);
     await sleep(2000);
     assert.deepEqual([two.runs.length, none.runs.length], runs.slice(1), "a change in one tab runs nothing in the others");
+    two.frozen = none.frozen = null;
     assert.ok(one.runs.length > runs[0] && one.runs.length <= runs[0] + 2, `${one.runs.length - runs[0]} runs for one change`);
     register(claude(), { sessionId: OLD });
     main(lines(said("msg_3", 3, usage(7))), OLD);

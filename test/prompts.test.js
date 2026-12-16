@@ -8,6 +8,7 @@ import { Collector } from "../mods/subagents/collect.js";
 import { clean, cut, history, parsePrompts, preview, Prompts, visible } from "../mods/subagents/prompts.js";
 import { NEW, PROJECT, SECRET, SIDE, START, calls, folder, home, lines, main, meta, outputs, register, transcript as agent, write } from "./made-up.js";
 import { CANT_LOCK, Reader, claude, exec, lock, startClaudes } from "./system.js";
+import { areSoon } from "./timing.js";
 
 startClaudes();
 const PATH = "./-p/session.jsonl";
@@ -207,19 +208,18 @@ test("a text over 10,000 bytes has only its time", async () => {
   assert.ok(messages.every((message) => message.at));
 });
 
+/** What a refresh takes at least. */
+const small = () => promptsOf(lines(typed(1, "Go")));
+
 test("huge lines are read soon", async () => {
   const code = '  "key": "va\\\\lue",\n\tconst x = {"a": [1]};\n\\', long = code.repeat(2e6 / code.length);
   const content = lines(typed(1, [block("Go"), image("A".repeat(5e6))]), typed(2, long), typed(3, "x", { extra: Array(3e5).fill(1) }), typed(4, "\n".repeat(4900)), typed(5, "<pasted_content id=".repeat(500)));
-  const started = performance.now(), { messages } = await promptsOf(content);
-  assert.ok(performance.now() - started < 5000);
-  assert.equal(messages.length, 5);
+  await areSoon({ small, huge: async () => assert.equal((await promptsOf(content)).messages.length, 5) }, 5000, 7);
 });
 
 test("a line with very many images is read soon", async () => {
   const content = lines(typed(1, "Go", { extra: Array.from({ length: 10000 }, () => ({ data: "A".repeat(1100) })) }));
-  const started = performance.now(), { messages } = await promptsOf(content);
-  assert.ok(performance.now() - started < 5000);
-  assert.deepEqual(messages.map(({ text }) => text), ["Go"]);
+  await areSoon({ small, images: async () => assert.deepEqual((await promptsOf(content)).messages.map(({ text }) => text), ["Go"]) }, 5000, 7);
 });
 
 test("only time, kind and text leave the shell", async () => {

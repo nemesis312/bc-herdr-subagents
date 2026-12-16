@@ -8,9 +8,10 @@ import { Collector, pickSession } from "../mods/subagents/collect.js";
 import { usageByModel } from "../mods/subagents/model.js";
 import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, at, calls, compacted, folder, home, keepsTheLastGood, lines, lookups, main, meta, outputs, register, reply, said, silent, tokens, tool, transcript, usage, write } from "./made-up.js";
 import { CANT_LOCK, HARD_FILE, Reader, TWO_REFRESHES, cantList, claude, exec, folderName, lock, onlyRuns, other, print, startClaudes, unlock } from "./system.js";
+import { areSoon } from "./timing.js";
 
 startClaudes();
-const collector = ({ exec: run = exec, now } = {}) => new Collector({ reader: new Reader({ exec: run, home, now }), now });
+const collector = ({ exec: run = exec, now, limits } = {}) => new Collector({ reader: new Reader({ exec: run, home, now, limits }), now });
 
 test("a session with a nested subagent", async () => {
   register(claude);
@@ -490,7 +491,7 @@ test("a big transcript that grows is read again every 10 s, or once its agent fi
 test("runs don't overlap, and a stuck one is dropped after 10 s", async () => {
   let now = 0;
   const pending = [];
-  const c = collector({ now: () => now, exec: onlyRuns((_command, _args, options) => new Promise((done) => pending.push({ done, options }))) });
+  const c = collector({ limits: true, now: () => now, exec: onlyRuns((_command, _args, options) => new Promise((done) => pending.push({ done, options }))) });
   const stuck = c.collect("t1c");
   await new Promise(setImmediate);
   assert.equal(pending[0].options.timeout, 9500, "a hung script fails before its run is dropped");
@@ -597,27 +598,32 @@ test("a compaction doesn't hide a format that changed", async () => {
   assert.deepEqual(await collector().collect("t1c"), { state: "unreadable" });
 });
 
+/** What a refresh takes at least. */
+const small = async () => { main(lines(asked(1, "Go"))); await collector().collect("t1c"); };
+
 test("huge lines are read in full, and soon", async () => {
   register(claude);
   const code = '  "key": "va\\\\lue",\n\tconst x = {"a": [1]};\n\\', long = code.repeat(1e6 / code.length);
-  main(lines(
+  const huge = lines(
     asked(1, "Go"), said("msg_1", 2, usage(5), [{ type: "text", text: long }, ...tool("Write", { content: long, file_path: "/x/a.js" })]),
     asked(3, [{ type: "tool_result", tool_use_id: "toolu_1", content: long }]), asked(4, long, { toolUseResult: { file: long } }),
-  ));
+  );
   meta("a1", { description: 'Say "hi\\" and \\\\' });
-  const started = performance.now(), { main: result, agents } = await collector().collect("t1c");
-  assert.ok(performance.now() - started < 5000);
-  assert.deepEqual(result, { first: START + 1000, last: START + 4000, models: { "claude-a": tokens(5) }, tool: { name: "Write", file: "a.js" }, ...silent, reply: reply(5) });
-  assert.equal(agents[0].task, 'Say "hi\\" and \\\\');
+  await areSoon({ small, huge: async () => {
+    main(huge);
+    const { main: result, agents } = await collector().collect("t1c");
+    assert.deepEqual(result, { first: START + 1000, last: START + 4000, models: { "claude-a": tokens(5) }, tool: { name: "Write", file: "a.js" }, ...silent, reply: reply(5) });
+    assert.equal(agents[0].task, 'Say "hi\\" and \\\\');
+  } }, 5000, 7);
 });
 
 test("long runs of numbers and backslashes don't slow it down", async () => {
   register(claude);
-  for (const [name, data] of Object.entries({ numbers: Array(5e5).fill(1), backslashes: "\\".repeat(5e5) })) {
+  const see = (name, data) => async () => {
     main(lines(asked(1, "Go", { toolUseResult: { data } }), said("msg_1", 2, usage(5), tool("Write", { data, file_path: "/x/a.js" }))));
-    const started = performance.now(), { main: result } = await collector().collect("t1c");
-    assert.ok(performance.now() - started < 5000, name);
+    const { main: result } = await collector().collect("t1c");
     assert.deepEqual(result, { first: START + 1000, last: START + 2000, models: { "claude-a": tokens(5) }, tool: { name: "Write", file: "a.js" }, ...silent, reply: reply(5) }, name);
-  }
+  };
+  await areSoon({ small, numbers: see("numbers", Array(5e5).fill(1)), backslashes: see("backslashes", "\\".repeat(5e5)) }, 5000, 7);
 });
 

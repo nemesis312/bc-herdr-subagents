@@ -43,7 +43,8 @@ async function measure(count) {
     await sleep(3000);
     const lengths = [], seen = (command, args, options) => { lengths.push([command, ...args].join(" ").length); return exec(command, args, options); };
     const collector = new Collector({ reader: new (USUAL ? WindowsReader : Reader)({ exec: seen, home, script: SCRIPT, pids: () => ({ foreground: claude.pid, own: pid }) }) });
-    await collector.collect("t1");
+    // On a slow PC the first load can take several runs.
+    for (let n = 0; n < 10 && (await collector.collect("t1")).state !== "ok"; n++);
     await sleep(3000);
     lengths.length = 0;
     const since = new Date();
