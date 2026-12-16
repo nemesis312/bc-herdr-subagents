@@ -60,7 +60,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        part: [1]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +70,11 @@ jobs:
           node-version: 22
       - run: node --test --test-reporter=tap test/windows/repeat.js
         shell: cmd
+      - run: |
+          passed=0
+          for i in $(seq 60); do node --test --test-name-pattern='goes first in the next one|a run stops before|same mark, size' test/reader-windows.test.js > out.txt && passed=$((passed + 1)) || cat out.txt; done
+          echo "DIAG the tests themselves: passed $passed of 60"
+        shell: bash
 
   # Temporary: times a branch lookup.
   huge:

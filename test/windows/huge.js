@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { SCRIPT } from "../system-windows.js";
 
-const good = readFileSync(SCRIPT, "utf8"), from = "      $text = $latin.GetString($bytes, 0, $count)\n";
+const good = readFileSync(SCRIPT, "utf8").replaceAll("\r\n", "\n"), from = "      $text = $latin.GetString($bytes, 0, $count)\n";
 if (good.split(from).length !== 2) throw new Error("not found");
 const versions = {
   "as it is": [good, 15],
