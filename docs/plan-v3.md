@@ -2,6 +2,8 @@
 
 Status: **approved 2026-12-15**. Written the same day against Herdr app 0.1.21 and Claude Code 2.1.346 on macOS. It builds on [plan-v2.md](plan-v2.md): everything there still holds unless this plan says otherwise.
 
+On 2026-12-16 it moved on top of the [Windows support](plan-windows.md), and now covers [Windows too](#windows-too).
+
 ## Goal
 
 A new "Your messages" section lists what you typed in the Claude Code session of the current tab, so you can find an earlier request, read it whole and copy it.
@@ -38,14 +40,16 @@ Not known yet: how to show exactly two lines of a message. Herdr's kit can short
 ## How it works
 
 ```
-transcript (.jsonl) ──► prompts script ──► time, kind, text ──► "Your messages"      only while the section is on
+                        ┌─ macOS:   PROMPTS, a run of its own ────┐
+transcript (.jsonl) ──► │                                         ├─► time, kind, text ──► "Your messages"
+                        └─ Windows: the refresh, with -Prompts ───┘        only while the section is on
 ```
 
 ### Design decisions
 
 1. **Off by default, for new and current users.** Today a section that isn't in the saved settings is turned on. Sections get their own default, and this one's is off. "Reset to default" turns it off again.
-2. **While it is off, no message text is read.** The script doesn't run. Turning the section off drops the text in every panel, hidden ones too, and discards a read that is still going.
-3. **It has its own script,** as branches do. If it fails or takes too long, only this section says so.
+2. **While it is off, no message text is picked, printed or kept.** On macOS its script doesn't run, and on Windows the refresh isn't asked for it. Turning the section off drops the text in every panel, hidden ones too, and discards a read that is still going.
+3. **On macOS it has its own script,** as branches do. On Windows it comes [with the refresh](#windows-too). If it fails or takes too long, only this section says so.
 4. **Only the main session's transcript.** A subagent's prompts are written by Claude, not by you.
 5. **The script picks the lines and passes on only the time, the kind and the text,** plus the number of images and whether the text is too long. Folders, images and command output stay in the shell. An image shows as "Image".
 6. **What isn't known to be yours is left out.** A line needs the `human` mark or must start as one of the known command forms. The mark is checked first, so a message in which you typed one of those tags is still a message. A tool's output that contains them doesn't count. A message that is wholly an `<hc from=…>` note is left out too: another terminal sent it.
@@ -67,15 +71,34 @@ transcript (.jsonl) ──► prompts script ──► time, kind, text ──�
 | No Claude in this tab | "No Claude Code session in this tab." |
 | It can't be read, or nothing has the mark but there are messages that should | "Can't read your messages." The rest of the panel goes on |
 
+### Windows too
+
+v3 was planned for macOS before the mod ran on Windows. Both now have the same section, with the same messages. [The reader](reader.md#what-you-typed) has the contract.
+
+- **When to read is shared,** and how to read is the reader's. `Prompts` has no shell or PowerShell in it.
+- **On Windows it's the same run as the rest.** The refresh already reads the main transcript when it changes, so it picks the messages in that pass. A second start of PowerShell per change would fill Windows' log twice as fast.
+- **It is asked for with a switch,** `-Prompts`, without any value. No text, path or ID is ever an argument.
+- **Turning the section on starts one run,** which reads the transcript though it didn't change. After that there are no more runs than before.
+- **A failure stays in the section.** Picking stops after 3 s or at any error, and the agents' lines are printed all the same. If a whole run fails, the next ones leave the messages out for a minute.
+- **The text isn't decoded on the way.** Both scripts give it with the escapes that the file has, so the limit of 10,000 bytes and the text are the same to the byte.
+
+Windows' own tests only run on GitHub, so the branch has to be pushed as a draft pull request before this can be called done. That makes it public, and needs the user's OK. Nothing has been pushed.
+
+Until task 4, CONTRIBUTING's rule that no prompts may leave the scripts isn't right for this branch: `PROMPTS` and `reader.ps1 -Prompts` print what was typed. Nothing in the panel turns that on yet.
+
 ## Files
 
 | Path | Change |
 |---|---|
 | `mods/subagents/script.js` | A third script, which picks your messages. The shared scanner must also read a line's origin, attachments and text blocks, which it skips today |
-| `mods/subagents/prompts.js` | New. When to read, parsing, and what each row says. No Herdr imports |
+| `mods/subagents/prompts.js` | New. When to read, parsing, and what each row says. The same on both systems. No Herdr imports |
+| `mods/subagents/reader-mac.js` | `messages()`, which runs that script |
+| `mods/subagents/reader-windows.js`, `reader.ps1` | The switch `-Prompts`, and picking the messages in the pass that reads the main transcript |
+| `mods/subagents/watch.js` | Starts a run when the section is turned on |
+| `docs/reader.md` | How a reader gives the messages, and the lines `P` and `M` |
 | `mods/subagents/history.js` | New. Draws the section |
 | `mods/subagents/sections.js` | The new section, and a default for each. Today "on" is assumed in three places |
-| `mods/subagents/collect.js` | Gives the new reader the main transcript's path and stamp |
+| `mods/subagents/collect.js` | Keeps the session's `Prompts`, hands it the main transcript's path and stamp, and passes on what a refresh brings |
 | `mods/subagents/session.js` | Which message is open, and dropping the text |
 | `mods/subagents/main.js`, `head.js` | Draw the section. "Copied" must belong to one button: today there is one flag for the whole panel. Text buttons get accessible names |
 | `test/` | Tests for all of it, with made-up transcripts. The test that nothing else leaves the shell stays for the other scripts, and the new one gets its own |
@@ -85,7 +108,7 @@ The plugin doesn't change.
 
 ## Tasks
 
-Points are in brackets. Total: 18.
+Points are in brackets. Total: 23.
 
 ### 1. Read the messages [8]
 
@@ -100,6 +123,18 @@ Points are in brackets. Total: 18.
 - [x] Only time, kind and text leave the shell.
 - [x] First load under 3 s. Refreshes under 0.3 s for transcripts up to 20 MB; larger ones are read less often, as in v2.
 
+### 1b. The messages on Windows [5]
+
+- [x] Both commits of v3 are on top of the Windows support, and the agents' scripts on macOS are the same, byte for byte.
+- [x] `Prompts` is shared, and reading is behind the reader. The contract is written down.
+- [x] With the section off, the runs of both systems have the same arguments and output as before, and no text is printed or kept.
+- [x] Turning it off drops the text, and what a read that is still going finds.
+- [x] Turned on while nothing changed, the transcript is read once. Also covered: over 20 MB, a first load in parts, another session, `/clear`, a transcript that moves and a hidden panel.
+- [x] Messages that can't be read leave the agents alone.
+- [x] `reader.ps1`'s own functions give the same as the macOS script for the same made-up sessions. Checked with PowerShell 7 in Docker and a stand-in for Windows' JSON library: `prompts.test.js`, and 10,000 random sessions with no difference.
+- [ ] The same tests with the real reader on GitHub's Windows, with PowerShell 5.1 and Windows' JSON library. It needs a push as a draft pull request, and the user's OK.
+- [ ] Its speed on Windows. In Docker, on a Mac, picking adds about 0.05 s to a 20 MB transcript and 0.05 to 0.15 s to one of 75 MB. With the section off nothing changes.
+
 ### 2. Show them [5]
 
 - [ ] First, try the two-line preview in Herdr, also with line breaks. If it can't be done well, show one line.
@@ -111,12 +146,12 @@ Points are in brackets. Total: 18.
 ### 3. Off by default [1]
 
 - [ ] Off on a new install, and for people with settings saved by v2, whose order and choices don't change.
-- [ ] With the section off, a test proves the script never runs. Turning it off drops the text.
+- [ ] With the section off, a test proves that nothing is read for it on either system. The collector does its part since task 1b. Turning it off drops the text.
 
 ### 4. Review and documentation [2]
 
 - [ ] Code review and security review, with their findings fixed. Security looks at text that reaches the panel, error messages, and anything that could show someone else's text as yours.
-- [ ] README and RECIPE no longer say that prompts never leave the script. They say what is read, when, and that it stays in memory.
+- [ ] README, RECIPE and CONTRIBUTING no longer say that prompts never leave the script. They say what is read, when, and that it stays in memory.
 
 ### 5. Live check [2]
 
@@ -126,7 +161,7 @@ Points are in brackets. Total: 18.
 
 ## Order
 
-1, 3, 2, then you try it in Herdr, then 4 and 5. The section is off by default before it can show anything.
+1, 1b, 3, 2, then you try it in Herdr, then 4 and 5. The section is off by default before it can show anything.
 
 All work happens on a local branch. You run the installer. Nothing is pushed without asking you first. The gallery copies from `main`, so a push there is the release.
 
