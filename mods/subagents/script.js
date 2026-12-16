@@ -298,16 +298,16 @@ exit 0`;
 // What you typed. Text can be in four places: a command's "content" in a system line, the message's "content", an
 // attachment's "prompt", and the text blocks of those two.
 const TYPED = scanner(`
-    head = substr(v, 1, 40) # It tells what a string is, also when that is too long to keep.`, `
-    typed(depth, where, key, v, size)`) + String.raw`
-function typed(depth, where, key, v, size,  from, list) {
+    head = substr(v, 1, 40); begun = p # They tell what a string is, also when that is too long to keep.`, `
+    typed(depth, where, key, v, size, part, p)`) + String.raw`
+function typed(depth, where, key, v, size, part, over,  from, list) {
   from = where[2]
-  if (depth == 1) { if (key == "content") add(v, size) }
+  if (depth == 1) { if (key == "content") add(v, size, part, over) }
   else if (depth == 2) {
-    if (from == "message" && key == "content") add(v, size)
+    if (from == "message" && key == "content") add(v, size, part, over)
     else if (from == "origin" && key == "kind") origin = v
     else if (from == "attachment") {
-      if (key == "prompt") add(v, size)
+      if (key == "prompt") add(v, size, part, over)
       else if (key == "type") attached = v
       else if (key == "source_uuid") source = v
     }
@@ -316,11 +316,12 @@ function typed(depth, where, key, v, size,  from, list) {
     list = (from == "message" && where[3] == "content") || (from == "attachment" && where[3] == "prompt")
     if (list && key == "type" && v == "image") images++
     # Claude Code can put a reminder in a block of its own, before what was typed.
-    if (list && key == "text" && !(head ~ /^<system-reminder>/ && (v == "" || ending(v) ~ /<\/system-reminder>( |\\n)*$/))) add(v, size)
+    if (list && key == "text" && !(head ~ /^<system-reminder>/ && (v == "" || ending(v) ~ /<\/system-reminder>( |\\n)*$/))) add(v, size, part, over)
   }
 }
-function add(v, size) {
-  if (!blocks++) start = head
+function add(v, size, part, over) {
+  if (!blocks++) { start = head; opening = v == "" ? edge(part, begun, over, 1) : substr(v, 1, 200) }
+  closing = v == "" ? edge(part, begun, over, -1) : ending(v)
   total += size
   # The scanner empties what is too long.
   if ((v == "" && size) || total > 10000) { long = 1; text = "" }
@@ -328,12 +329,27 @@ function add(v, size) {
 }
 # Only the end of a text, as looking for something there in all of it can be slow.
 function ending(s) { return substr(s, length(s) > 200 ? length(s) - 199 : 1) }
+# The first 200 characters of a string the scanner emptied, or with -1 the last ones, from the parts between its quotes.
+function edge(part, from, to, step,  p, s, piece) {
+  for (p = step > 0 ? from : to; p >= from && p <= to && length(s) < 400; p += step) {
+    piece = part[p]
+    if (step > 0) s = s (p > from ? "\"" : "") substr(piece, 1, 400)
+    else s = substr(piece, length(piece) > 400 ? length(piece) - 399 : 1) (p < to ? "\"" : "") s
+  }
+  gsub(/\\\\/, "\002", s); gsub(/\\"/, "\001", s)
+  return step > 0 ? substr(s, 1, 200) : ending(s)
+}
 # The hc program of Herdr types messages from other terminals and agents into this one, so Claude Code marks them as typed.
-function sent(  s) {
-  if (start ~ /^<hc from=/) return long || ending(text) ~ /<\/hc>( |\\n)*$/
-  s = substr(text, 1, 200)
-  sub(/^(\\n)+/, "", s)
-  return s ~ /^<pasted_content id=\001[0-9a-f]+\001>\\n<hc from=/ && ending(text) ~ /<\/hc>(\\n)*<\/pasted_content id=\001[0-9a-f]+\001>(\\n)*$/
+# True if that is all there is, also as a paste or with space around it.
+function sent(  s, e) {
+  s = long ? opening : substr(text, 1, 200)
+  e = long ? closing : ending(text)
+  sub(/^( |\\[nrt])+/, "", s)
+  if (sub(/^<pasted_content id=\001[0-9a-f]+\001>/, "", s)) {
+    if (!sub(/<\/pasted_content id=\001[0-9a-f]+\001>( |\\[nrt])*$/, "", e)) return 0
+    sub(/^( |\\[nrt])+/, "", s)
+  }
+  return s ~ /^<hc from=/ && e ~ /<\/hc>( |\\[nrt])*$/
 }
 # What is after a tag, up to its closing tag at the end of the text, or "" if it has none. What was typed may have tags too.
 function inside(tag,  i, s) {
@@ -361,7 +377,7 @@ function command(  i, name, args) {
   name = i ? substr(text, i + 14) : ""
   i = index(name, "</command-name>")
   name = i ? substr(name, 1, i - 1) : ""
-  if (name !~ /^[^ \\<>]+$/) return 0
+  if (name !~ /^[^ \\<>]+( \(MCP\))?$/) return 0 # Those of an MCP server end that way.
   args = inside("command-args")
   text = (name ~ /^\// ? "" : "/") name (args == "" ? "" : " " args)
   return 1

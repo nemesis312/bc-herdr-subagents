@@ -288,6 +288,17 @@ function Get-Inside([string]$text, [string]$name) {
   $match = [regex]::Match($text, "</$name>(?> |\\n)*\z")
   if ($match.Success) { $text.Substring(0, $match.Index) } else { '' }
 }
+# The hc program of Herdr types messages from other terminals and agents into this one, so Claude Code marks them as typed.
+# True if that is all there is, also as a paste or with space around it. $text is empty if it's too long, and then $texts
+# still has it, with the stand-ins of Add-Picked.
+function Test-Sent($texts, [string]$text, [bool]$long) {
+  $start, $end = if ($long) { $texts[0], $texts[$texts.Count - 1] } else { $text, $text }
+  $start = $start.Substring(0, [Math]::Min(200, $start.Length)); $end = $end.Substring([Math]::Max(0, $end.Length - 200))
+  if ($long) { $start, $end = foreach ($part in $start, $end) { $part.Replace([char]0x101, [char]1).Replace([char]0x102, [char]2).Replace([char]0x103, [char]92) } }
+  $space = '(?> |\\[nrt])*'
+  if ($start -cmatch "^$space<hc from=") { return $end -cmatch "</hc>$space\z" }
+  $start -cmatch "^$space<pasted_content id=\x01[0-9a-f]+\x01>$space<hc from=" -and $end -cmatch "</hc>$space</pasted_content id=\x01[0-9a-f]+\x01>$space\z"
+}
 # The kind of a command and what was typed, from its tags, or nothing if it is something else.
 function Read-Command([string]$start, [string]$text, [bool]$long) {
   if ($start.StartsWith('<bash-input>', $ordinal)) {
@@ -301,7 +312,7 @@ function Read-Command([string]$start, [string]$text, [bool]$long) {
   if ($start -cnotmatch '^<command-(name|message)>') { return }
   if ($long) { return 'command', '' }
   $name = [regex]::Match($text, '<command-name>(.*?)</command-name>').Groups[1].Value
-  if ($name -cnotmatch '^[^ \\<>]+\z') { return }
+  if ($name -cnotmatch '^[^ \\<>]+( \(MCP\))?\z') { return } # Those of an MCP server end that way.
   if ($name[0] -ne '/') { $name = "/$name" }
   $typed = Get-Inside $text 'command-args'
   if ($typed) { $name += " $typed" }
@@ -319,10 +330,18 @@ function Add-Picked($picked, $lines) {
     if ($picking.ElapsedMilliseconds -gt $pickMs) { throw 'Too slow' }
     if ($line[0] -ne '{') { continue }
     # An image has megabytes that nobody needs, and reading them as JSON takes long.
-    for ($at = $line.IndexOf('"data":"', $ordinal); $at -ge 0; $at = $line.IndexOf('"data":"', $at + 8, $ordinal)) {
+    $kept = $null; $from = 0
+    for ($at = $line.IndexOf('"data":"', $ordinal); $at -ge 0; $at = $line.IndexOf('"data":"', $next, $ordinal)) {
+      if ($picking.ElapsedMilliseconds -gt $pickMs) { throw 'Too slow' }
       $end = $line.IndexOf([char]34, $at + 8)
-      if ($end - $at -gt 1000 -and $line[$end - 1] -ne '\') { $line = $line.Remove($at + 8, $end - $at - 8) }
+      $next = $at + 8
+      if ($end - $at -gt 1000 -and $line[$end - 1] -ne '\') {
+        if (-not $kept) { $kept = [Collections.Generic.List[string]]::new() }
+        $kept.Add($line.Substring($from, $next - $from))
+        $from = $next = $end
+      }
     }
+    if ($kept) { $kept.Add($line.Substring($from)); $line = $kept -join '' }
     try { $row = $json.DeserializeObject($line.Replace('\\', $backslash).Replace('\"', $quote).Replace('\', $other)) } catch { continue } # Claude Code is still writing this line.
     if ($row -isnot [Collections.IDictionary]) { continue }
     $isOther = $false
@@ -376,11 +395,7 @@ function Add-Picked($picked, $lines) {
         continue
       }
     } else {
-      if (-not $text -and -not $long -and -not $images) { continue }
-      # The hc program of Herdr types messages from other terminals and agents into this one, marked as typed.
-      if ($start.StartsWith('<hc from=', $ordinal)) { if ($long -or (Test-End $text '</hc>(?> |\\n)*')) { continue } }
-      elseif ($text.Length -and $text.Substring(0, [Math]::Min(200, $text.Length)) -cmatch '^(?>\\n)*<pasted_content id=\x01[0-9a-f]+\x01>\\n<hc from=' -and
-        (Test-End $text '</hc>(?>\\n)*</pasted_content id=\x01[0-9a-f]+\x01>(?>\\n)*')) { continue }
+      if ((-not $text -and -not $long -and -not $images) -or (Test-Sent $texts $text $long)) { continue }
     }
     if ($id -is [string] -and $id -and -not $picked.seen.Add($id)) { continue }
     $isFirst = -not $picked.started; $picked.started = $true

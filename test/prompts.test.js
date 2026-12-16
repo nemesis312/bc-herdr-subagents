@@ -105,8 +105,18 @@ test("a reminder in a block of its own is left out, and one you typed isn't", as
 test("a message that another terminal sent through hc is left out", async () => {
   const note = '<hc from="t7 review" reach="hc send t7">Two bugs in "x"</hc>', paste = (text) => `\n\n<pasted_content id="a1b2">\n${text}\n</pasted_content id="a1b2">\n`;
   assert.deepEqual(await texts(typed(1, note), typed(2, paste(note)), typed(3, `<hc from="t7">${"x".repeat(20000)}</hc>`), typed(4, [block(note)]), queued(5, note)), []);
-  const mine = [`Why does it say ${note}?`, `${note} What is this?`];
-  assert.deepEqual(await texts(...mine.map((text, i) => typed(i, text))), mine);
+  const long = `<hc from="t7">"${'x "y" \\\\'.repeat(3000)}"</hc>`, spaces = [(text) => ` ${text}`, (text) => `\n\t ${text}\r\n\t`, (text) => `${text} \n${text}`];
+  assert.ok(long.length > 10000);
+  for (const text of [note, long]) for (const around of [(text) => text, ...spaces]) {
+    assert.deepEqual(await texts(typed(1, around(text)), typed(2, paste(around(text))), typed(3, around(paste(text))), typed(4, [block(around(text))]), queued(5, around(text))), [], around(text).slice(0, 30));
+  }
+  const mine = [`Why does it say ${note}?`, `${note} What is this?`, paste(`See ${note}`), paste(`${note} What is this?`), `${paste(note)}What is this?`];
+  assert.deepEqual(await texts(typed(1, `${long} What is this?`), typed(2, paste(`See ${long}`))), [null, null], "too long, but not only a note");
+  assert.deepEqual(await texts(...mine.map((text, i) => typed(i, text))), mine.map(clean));
+});
+
+test("a command of an MCP server ends with (MCP), and no other name has a space", async () => {
+  assert.deepEqual(await texts(user(1, command("/db:query (MCP)", "a b")), user(2, command("/db:query (MCP)")), user(3, command("/db query")), user(4, command("/db (MCP) x"))), ["/db:query (MCP) a b", "/db:query (MCP)"]);
 });
 
 test("the mark comes before the tags", async () => {
@@ -191,6 +201,13 @@ test("huge lines are read soon", async () => {
   const started = performance.now(), { messages } = await promptsOf(content);
   assert.ok(performance.now() - started < 5000);
   assert.equal(messages.length, 5);
+});
+
+test("a line with very many images is read soon", async () => {
+  const content = lines(typed(1, "Go", { extra: Array.from({ length: 10000 }, () => ({ data: "A".repeat(1100) })) }));
+  const started = performance.now(), { messages } = await promptsOf(content);
+  assert.ok(performance.now() - started < 5000);
+  assert.deepEqual(messages.map(({ text }) => text), ["Go"]);
 });
 
 test("only time, kind and text leave the shell", async () => {
