@@ -22,3 +22,29 @@ jobs:
       - run: npm test
       - name: Check syntax
         run: for file in $(git ls-files '*.js' '*.mjs'); do node --check "$file"; done
+
+  # The only place where the Windows reader is really run, by PowerShell 5.1.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # Home PCs refuse script files. GitHub's allow them, which would hide a problem. PowerShell 7 has a setting of its own.
+      - name: Use Windows' default script policy
+        shell: cmd
+        run: powershell -NoProfile -Command "Set-ExecutionPolicy Restricted -Scope LocalMachine -Force -ErrorAction SilentlyContinue; Get-ExecutionPolicy -List | Out-String; $PSVersionTable.PSVersion.ToString(); if ((Get-ExecutionPolicy -Scope LocalMachine) -ne 'Restricted') { exit 1 }"
+      - run: npm test
+        shell: cmd
+      - name: Test the reader with other script policies
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: node --test test/windows/policies.js
+      - name: Time the reader
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: node test/windows/speed.js

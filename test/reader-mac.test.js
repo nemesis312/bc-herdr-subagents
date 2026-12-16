@@ -4,14 +4,16 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import nodeTest from "node:test";
 import { Collector } from "../mods/subagents/collect.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
 import { BRANCH, LIST, READ } from "../mods/subagents/script.js";
 import { NEW, PROJECT, SIDE, calls, home, keepsTheLastGood, lines, main, meta, outputs, register, said, tokens, transcript, usage, write } from "./made-up.js";
 import { claude, exec, lookUp, other, startClaudes } from "./system-mac.js";
 
-startClaudes();
+// Windows has none of these tools, and its reader has its own file.
+const test = process.platform === "win32" ? nodeTest.skip : nodeTest;
+if (process.platform !== "win32") startClaudes();
 const collector = ({ exec: run = exec, now } = {}) => new Collector({ reader: new MacReader({ exec: run, home, now }), now });
 const withEnv = (env) => (command, args, options) => exec(command, args, { ...options, env: { ...process.env, ...env } });
 

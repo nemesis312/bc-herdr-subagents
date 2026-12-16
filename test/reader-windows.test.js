@@ -1,0 +1,488 @@
+// What only the Windows reader can be asked: how it runs its script, and what the script does in odd places. What every
+// reader must do is in collect.test.js, branches.test.js and lines.test.js. Those marked "real" need Windows.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, closeSync, copyFileSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { hostname, userInfo } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { Collector } from "../mods/subagents/collect.js";
+import { POWERSHELL, WHY, WindowsReader, describe } from "../mods/subagents/reader-windows.js";
+import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, calls, folder, home, lines, lookups, main, meta, outputs, register, said, tokens, tool, transcript, usage, write } from "./made-up.js";
+
+const WINDOWS = process.platform === "win32", real = { skip: !WINDOWS && "it needs Windows" };
+const { Reader, SCRIPT, claude, exec, pids, print, run, startClaudes, startTerminal } = await load();
+/** Like an import, but `claude` and `print` are functions: they aren't known until the tests start. */
+async function load() {
+  const system = await import("./system-windows.js");
+  return { ...system, claude: () => system.claude, print: () => system.print };
+}
+if (WINDOWS) startClaudes();
+const collector = ({ now, ...options } = {}) => new Collector({ reader: new Reader({ exec, home, now, ...options }), now });
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// --- How the script is run, with made-up answers.
+
+const FILE = `./-p/${NEW}.jsonl`, AGENT = `./-p/${NEW}/subagents/agent-a1`;
+const LIST = [`S\t${NEW}\t1\tcli\tbusy`, `F 9:8:7 ${FILE}`, `F 3:2:1 ${AGENT}.meta.json`, `F 6:5:4 ${AGENT}.jsonl`];
+const META = `A\t${AGENT}.meta.json\tExplore\tTask\t\t\t\t\t`;
+const read = (path) => `T\t${path}\t2099-01-01T10:00:01Z\t2099-01-01T10:00:01Z\t0\t\t\tclaude-a\thigh\t5\t0`;
+/** A collector whose script says what `state.answer` gives for its arguments. */
+function fake() {
+  const state = { now: Date.parse("2099-01-01T10:00:02Z"), runs: [], answer: () => "" };
+  const now = () => state.now;
+  state.exec = async (command, args, options) => {
+    const given = Object.fromEntries(args.slice(args.indexOf("-File")).flatMap((arg, i, all) => (i % 2 ? [] : [[arg, all[i + 1]]])));
+    state.runs.push({ command, args, options, given });
+    const answer = await state.answer(given, args);
+    return typeof answer === "string" ? { code: 0, stdout: answer, stderr: "" } : answer;
+  };
+  state.reader = new WindowsReader({ exec: state.exec, home: "C:\\Users\\me", script: "C:\\mods\\reader.ps1", now, pids: (terminal) => (terminal === "t1" ? { foreground: 12, own: 10 } : undefined) });
+  state.collector = new Collector({ reader: state.reader, now });
+  state.collect = async (ms = 0) => { state.now += ms; const result = await state.collector.collect("t1"); await new Promise((done) => setImmediate(done)); return result; };
+  return state;
+}
+const text = (...rows) => rows.map((row) => `${row}\n`).join("");
+
+test("one run per refresh, with what is known", async () => {
+  const state = fake();
+  state.answer = ({ "-Known": known }) => (known ? text(...LIST) : text(...LIST, META, read(FILE), read(`${AGENT}.jsonl`), `B\t${FILE}\t0\tone`, `B\t${AGENT}.jsonl\t0\ttwo`));
+  const first = await state.collect();
+  assert.deepEqual([first.main.branch, first.agents[0].branch, first.agents[0].task], ["one", "two", "Task"], "branches come with the first run");
+  assert.deepEqual([state.runs[0].command, state.runs[0].args, state.runs[0].options], [POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", "C:\\mods\\reader.ps1",
+    "-UserHome", "C:\\Users\\me", "-Foreground", "12", "-Terminal", "10", "-Budget", "8500"], { timeout: 9500 }]);
+  assert.equal(await state.collect(5000), first, "nothing changed");
+  assert.equal(state.runs.length, 2);
+  assert.equal(state.runs[1].given["-Known"], `./-p/|${NEW}*9:8:7r*|./-p/${NEW}/subagents/|a1*6:5:4r*3:2:1`);
+  await state.collect(25000);
+  assert.equal(state.runs[2].given["-Known"], `./-p/|+${NEW}*9:8:7*|./-p/${NEW}/subagents/|+a1*6:5:4*3:2:1`, "branches again after 30 s, in the same run");
+});
+
+test("without a process there is nothing to run", async () => {
+  const state = fake();
+  assert.deepEqual(await state.collector.collect("t2"), { state: "none" });
+  assert.deepEqual(state.runs, []);
+});
+
+test("why the script can't run", async () => {
+  const state = fake();
+  let why;
+  state.answer = (given, args) => (args.at(-1) === WHY ? why() : { code: 1, stdout: "", stderr: "C:\\mods\\reader.ps1 no se puede cargar" });
+  for (const [said, problem] of [["forbidden\r\n", "forbidden"], ["marked\r\n", "marked"], ["failed\r\n", "failed"], ["", "failed"], [{ code: 1, stdout: "", stderr: "" }, "failed"], [() => Promise.reject(new Error("timeout")), "failed"]]) {
+    why = typeof said === "function" ? said : () => said;
+    await state.collect();
+    assert.equal(state.reader.problem, problem);
+  }
+  assert.deepEqual([state.runs.at(-1).args.slice(0, -1), state.runs.at(-1).options], [["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"], { timeout: 9500, cwd: "C:\\mods" }]);
+  state.runs.length = 0;
+  state.answer = () => ({ code: 3, stdout: "", stderr: "" });
+  assert.deepEqual(await state.collect(), { state: "unreadable" });
+  assert.deepEqual([state.reader.problem, state.runs.length], [null, 1], "Claude Code's folder isn't there");
+  state.answer = () => Promise.reject(new Error("timeout"));
+  await state.collect();
+  assert.equal(state.reader.problem, "failed");
+  state.answer = () => "";
+  assert.deepEqual([await state.collect(), state.reader.problem], [{ state: "none" }, null], "it works again");
+});
+
+test("when a run doesn't have time for every transcript, the next one goes on", async () => {
+  const state = fake();
+  state.answer = ({ "-Known": known }) => (known ? text(...LIST, META, read(FILE)) : text(...LIST, META, read(`${AGENT}.jsonl`), "I"));
+  assert.deepEqual(await state.collect(), { state: "unreadable" });
+  assert.equal((await state.collect()).state, "ok");
+  assert.equal(state.runs[1].given["-Known"].includes("a1*6:5:4r*"), true);
+});
+
+const hex = (n) => (0xa000000000000000n + BigInt(n)).toString(16) + "f";
+test("what is known about 300 agents fits in a command line, and more never go over it", () => {
+  for (const [count, fits] of [[300, true], [2000, false]]) {
+    const known = new Map([[`./C--Users-someone-projects-app/${NEW}.jsonl`, { stamp: "75000000:4070944800:1234567890", size: 75e6, recent: true }]]), metas = new Map(), due = [];
+    for (let n = 0; n < count; n++) {
+      const base = `./C--Users-someone-projects-app/${NEW}/subagents/agent-${hex(n)}`;
+      known.set(`${base}.jsonl`, { stamp: `${1e6 + n}:4070944800:1234567890`, size: 1e6 + n, recent: true });
+      metas.set(`${base}.meta.json`, { stamp: "250:4070944800:1234567890", fields: { finished: true } });
+      due.push(`${base}.jsonl`);
+    }
+    const room = 31500, said = describe({ known, metas, due, room }), items = said.split("|").filter((item) => !item.startsWith("./"));
+    assert.ok(said.length <= room, `${said.length}`);
+    assert.equal(items.length === count + 1, fits, `${items.length} of ${count}, ${said.length} characters`);
+    if (!fits) {
+      assert.ok(items.length > 350);
+      assert.ok(items.every((item) => /^\+?[0-9a-f-]+\*\d+:\d+:\d+r\*(\d+:\d+:\d+f)?$/.test(item)), "none is cut");
+      assert.ok(items.includes(`+${hex(count - 1)}*${1e6 + count - 1}:4070944800:1234567890r*250:4070944800:1234567890f`), "the largest first");
+    }
+  }
+});
+
+test("branches: refused, not known yet, ended, and back", async () => {
+  const state = fake(), row = (code, name = "") => `B\t${AGENT}.jsonl\t${code}\t${name}`;
+  let answer = row(0, "one"), finished = "";
+  state.answer = () => text(...LIST, `A\t${AGENT}.meta.json\tExplore\tTask\t\t\t${finished}\t\t`, read(FILE), read(`${AGENT}.jsonl`), answer);
+  const branch = async () => (await state.collect(30000)).agents[0].branch;
+  assert.equal(await branch(), "one");
+  answer = row(5);
+  assert.equal(await branch(), "one", "not known yet");
+  answer = row(4);
+  assert.equal(await branch(), null, "refused");
+  answer = row(0, "two");
+  assert.equal(await branch(), "two");
+  [answer, finished] = [row(0, "three"), "true"];
+  assert.equal(await branch(), "two", "it ended");
+});
+
+test("a folder that may not answer has its own run, and nothing waits for it", async () => {
+  const state = fake();
+  let release;
+  state.answer = ({ "-Branch": path }) => (path ? new Promise((done) => { release = done; }) : text(...LIST, META, read(FILE), read(`${AGENT}.jsonl`), `B\t${FILE}\t0\tone`, `B\t${AGENT}.jsonl\t6\t`));
+  const result = await state.collect();
+  assert.deepEqual([result.main.branch, result.agents[0].branch], ["one", null]);
+  assert.deepEqual([state.runs.length, state.runs[1].given["-Branch"], state.runs[1].options], [2, `${AGENT}.jsonl`, { timeout: 5000 }]);
+  release(`B\t${AGENT}.jsonl\t0\tshared\n`);
+  await sleep(0);
+  assert.equal((await state.collect(1000)).agents[0].branch, "shared");
+  assert.equal(state.runs.filter(({ given }) => given["-Branch"]).length, 1);
+  await state.collect(30000);
+  assert.equal(state.runs.filter(({ given }) => given["-Branch"]).length, 2, "again after 30 s");
+});
+
+test("the script can be read by PowerShell 5.1 and by anyone, and does nothing a virus would", () => {
+  const script = readFileSync(fileURLToPath(new URL("../mods/subagents/reader.ps1", import.meta.url)), "latin1");
+  assert.match(script, /^[\x20-\x7e\r\n]+$/, "only ASCII");
+  for (const word of ["Add-Type", "EncodedCommand", "FromBase64", "Invoke-", "iex", "DllImport", "Net.WebClient", "http", "Start-Process", "WriteAll", "Delete\\(", "pidDomain", "GetEnvironment", "\\$env:", "CommandLine"]) assert.doesNotMatch(script, new RegExp(word, "i"));
+});
+
+// --- The session.
+
+const collectFrom = (front, own) => new Collector({ reader: new Reader({ exec, home, pids: () => ({ foreground: front, own }) }) }).collect("t1c");
+
+test("real: the Claude in front, or any above which the terminal is", real, async () => {
+  write("projects/.keep", "");
+  register(claude());
+  const { own } = pids("t1c");
+  assert.equal((await collectFrom(claude().pid, undefined)).session.id, NEW, "in front, though the terminal's own process isn't known");
+  assert.equal((await collectFrom(own, own)).session.id, NEW, "behind a shell");
+  assert.equal((await collectFrom(undefined, own)).session.id, NEW);
+  assert.equal((await collectFrom(claude().pid, claude().pid)).session.id, NEW, "the terminal started Claude itself");
+  assert.equal((await collectFrom(pids("t2").foreground, pids("t2").own)).state, "none", "another terminal");
+  register(print(), { sessionId: SIDE, entrypoint: "sdk-cli" });
+  assert.equal((await collectFrom(print().pid, own)).session.id, NEW, "claude -p is in front");
+});
+
+test("real: a process that took the number of a closed Claude isn't it", real, async () => {
+  write("projects/.keep", "");
+  const { own } = pids("t1c"), before = Date.now() - 3600e3;
+  register(claude(), { startedAt: before });
+  assert.equal((await collectFrom(claude().pid, own)).state, "none");
+  assert.equal((await collectFrom(own, own)).state, "none");
+  register(claude(), { startedAt: Date.now() });
+  assert.equal((await collectFrom(claude().pid, own)).session.id, NEW);
+  const gone = await startTerminal(1);
+  register(gone.children[0]);
+  gone.stop();
+  assert.equal((await collectFrom(gone.children[0].pid, gone.pid)).state, "none", "it ended and left its file");
+});
+
+// --- Files.
+
+test("real: files that are being written, renamed and deleted", real, async () => {
+  register(claude());
+  const line = lines(said("msg_1", 1, usage(1))), big = lines({ type: "attachment", text: "x".repeat(500) }).repeat(40000);
+  const file = main(line + big);
+  for (const id of ["a1", "a2", "a3"]) { meta(id); transcript(id, line + big); }
+  const at = (id) => join(home, ".claude", folder(NEW), "subagents", `agent-${id}.jsonl`);
+  let running = true, steps = 0;
+  const reading = run(home, "-Foreground", claude().pid).finally(() => { running = false; });
+  while (running) { // None of these may fail because the script has the file open.
+    appendFileSync(file, line);
+    renameSync(at("a1"), at("a4"));
+    renameSync(at("a4"), at("a1"));
+    if (steps === 10) unlinkSync(at("a2"));
+    steps++;
+    await sleep(20);
+  }
+  const { code, stdout, stderr } = await reading;
+  assert.deepEqual([code, stderr, steps > 10], [0, "", true]);
+  assert.match(stdout, new RegExp(`^T\\t\\./${PROJECT}/${NEW}.jsonl\\t.*\\tclaude-a\\t\\t1\\t0$`, "m"));
+});
+
+test("real: the size of a file that stays open is the current one", real, async () => {
+  register(claude());
+  const line = lines(said("msg_1", 1, usage(1))), open = openSync(main(line), "a"), c = collector();
+  try {
+    for (let n = 2; n < 6; n++) {
+      writeSync(open, lines(said(`msg_${n}`, n, usage(1))));
+      assert.deepEqual((await c.collect("t1c")).main.models, { "claude-a": tokens(n) });
+    }
+  } finally { closeSync(open); }
+});
+
+test("real: paths over 260 characters, with accents, emoji, spaces and quotes", real, async () => {
+  const deep = join(home, ...Array(6).fill(`it's [a] ñ 😀 ${"x".repeat(50)}`));
+  mkdirSync(join(deep, ".claude"), { recursive: true });
+  const move = () => renameSync(join(home, ".claude"), join(deep, ".claude"));
+  rmSync(join(deep, ".claude"), { recursive: true });
+  register(claude());
+  mkdirSync(join(deep, "repo/.git"), { recursive: true });
+  writeFileSync(join(deep, "repo/.git/HEAD"), "ref: refs/heads/ñ/😀\n");
+  mkdirSync(join(deep, "wt"));
+  writeFileSync(join(deep, "wt/.git"), "gitdir: ../repo/.git\n");
+  main(lines({ ...asked(1, "Go"), cwd: join(deep, "repo") }, said("msg_1", 1, usage(1))));
+  meta("a1", { description: "ñ 😀 中文 \ud83d" });
+  transcript("a1", lines({ ...said("msg_1", 1, usage(2), tool("Read", { file_path: join(deep, "ñ 😀.md") })), cwd: join(deep, "wt") }));
+  move();
+  assert.ok(join(deep, ".claude").length > 300);
+  const { main: root, agents: [agent] } = await new Collector({ reader: new Reader({ exec, home: deep }) }).collect("t1c");
+  assert.deepEqual([root.models, root.branch], [{ "claude-a": tokens(1) }, "ñ/😀"]);
+  assert.deepEqual([agent.task, agent.models, agent.tool.file, agent.branch], ["ñ 😀 中文 \ud83d", { "claude-a": tokens(2) }, "ñ 😀.md", "ñ/😀"]);
+});
+
+test("real: folders and files behind links", real, async () => {
+  register(claude());
+  const file = main(lines(said("msg_1", 1, usage(1))));
+  meta("a1");
+  transcript("a1", lines(said("msg_2", 1, usage(2))));
+  for (const type of ["junction", "dir"]) {
+    const linked = join(home, type);
+    mkdirSync(linked);
+    symlinkSync(join(home, ".claude"), join(linked, ".claude"), type);
+    const result = await new Collector({ reader: new Reader({ exec, home: linked }) }).collect("t1c");
+    assert.deepEqual([result.main.models, result.agents[0].models], [{ "claude-a": tokens(1) }, { "claude-a": tokens(2) }], type);
+  }
+  renameSync(file, join(home, "elsewhere.jsonl"));
+  symlinkSync(join(home, "elsewhere.jsonl"), file, "file");
+  const c = collector();
+  assert.deepEqual((await c.collect("t1c")).main.models, { "claude-a": tokens(1) });
+  appendFileSync(join(home, "elsewhere.jsonl"), lines(said("msg_3", 2, usage(4))));
+  assert.deepEqual((await c.collect("t1c")).main.models, { "claude-a": tokens(5) }, "a link to a file that grew");
+});
+
+const stampOf = async (path) => (await run(home, "-Foreground", claude().pid)).stdout.split("\n").find((line) => line.startsWith("F ") && line.endsWith(path)).split(" ")[1].split(":");
+
+test("real: a file keeps its identity while it grows, and another one has its own", real, async () => {
+  register(claude());
+  const content = lines(said("msg_1", 1, usage(1))), file = main(content), path = `${NEW}.jsonl`;
+  const [, , before] = await stampOf(path);
+  appendFileSync(file, content);
+  assert.equal((await stampOf(path))[2], before);
+  unlinkSync(file);
+  await sleep(16000); // Until then, Windows gives a new file the creation time of the one that had its name.
+  main(content);
+  assert.notEqual((await stampOf(path))[2], before);
+});
+
+test("real: a meta.json that didn't change isn't read again", real, async () => {
+  register(claude());
+  const put = (description) => { const file = meta("a1", { description }); utimesSync(file, START / 1000, START / 1000); };
+  put("one");
+  const c = collector(), task = async () => (await c.collect("t1c")).agents[0].task;
+  assert.equal(await task(), "one");
+  put("two"); // With the same size and time.
+  assert.equal(await task(), "one");
+  put("three");
+  assert.equal(await task(), "three");
+  put("four!");
+  utimesSync(join(home, ".claude", folder(NEW), "subagents/agent-a1.meta.json"), Date.now() / 1000, Date.now() / 1000);
+  assert.equal(await task(), "four!");
+});
+
+test("real: a session with 300 agents", real, async () => {
+  register(claude());
+  main(lines(said("msg_1", 1, usage(1))));
+  for (let n = 0; n < 300; n++) {
+    utimesSync(meta(hex(n), { finished: n % 2 === 0 }), START / 1000, START / 1000);
+    transcript(hex(n), lines(said(`msg_${n}`, 1, usage(n))));
+  }
+  const c = collector(), first = await c.collect("t1c");
+  assert.equal(first.agents.length, 300);
+  assert.equal(first.agents.reduce((sum, agent) => sum + agent.models["claude-a"].output, 0), 299 * 150);
+  calls.length = 0;
+  transcript(hex(7), lines(said("msg_x", 2, usage(1000))));
+  const next = await c.collect("t1c");
+  assert.equal(next.agents.find(({ id }) => id === hex(7)).models["claude-a"].output, 1000);
+  assert.deepEqual(calls, ["list", [`./${PROJECT}/${NEW}/subagents/agent-${hex(7)}.jsonl`]], "only the one that changed is read again");
+  assert.ok(!outputs.at(-1).includes("\nA\t"), "and no meta.json");
+});
+
+test("real: a run stops before its time is over, and keeps what it read", real, async () => {
+  register(claude());
+  main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1))));
+  meta("a1");
+  transcript("a1", lines(said("msg_3", 1, usage(2))));
+  let hurry = true;
+  const c = collector({ exec: (command, args, options) => exec(command, args.map((arg, i) => (hurry && args[i - 1] === "-Budget" ? "1" : arg)), options) });
+  assert.deepEqual(await c.collect("t1c"), { state: "unreadable" });
+  assert.deepEqual(calls, ["list", [`./${PROJECT}/${NEW}/subagents/agent-a1.jsonl`]], "the smallest first");
+  hurry = false;
+  assert.equal((await c.collect("t1c")).state, "ok");
+  assert.deepEqual(calls.slice(2), ["list", [`./${PROJECT}/${NEW}.jsonl`]]);
+});
+
+// --- Branches, in the run that reads everything else.
+
+const repo = (path, branch) => { mkdirSync(join(home, path, ".git"), { recursive: true }); writeFileSync(join(home, path, ".git/HEAD"), `ref: refs/heads/${branch}\n`); return join(home, path); };
+/** A main session in one folder and an agent in another: what the run says about each, as [code, name]. */
+async function look(one, two) {
+  register(claude());
+  main(lines({ ...asked(1, "Go"), cwd: one }));
+  meta("a1");
+  transcript("a1", lines({ ...asked(1, "Go"), cwd: two }));
+  const started = performance.now(), { stdout, stderr } = await run(home, "-Foreground", claude().pid);
+  assert.equal(stderr, "");
+  const rows = stdout.split("\n").filter((line) => line.startsWith("B\t")).map((line) => line.split("\t").slice(2));
+  return { rows, ms: performance.now() - started, stdout };
+}
+
+test("real: branches of several agents in one run, with every way to write a worktree's folder", real, async () => {
+  const one = repo("one", "main");
+  repo("one/.git/worktrees/wt", "x");
+  for (const [name, to] of Object.entries({ back: join(home, "one", ".git"), slash: join(home, "one", ".git").replaceAll("\\", "/"), relative: "../one/.git", drive: join(home, "one", ".git").slice(2).replaceAll("\\", "/") })) {
+    mkdirSync(join(home, name));
+    writeFileSync(join(home, name, ".git"), `gitdir: ${to}\n`);
+    assert.deepEqual((await look(one, join(home, name))).rows, [["0", "main"], ["0", "main"]], name);
+  }
+  assert.deepEqual((await look(one.replaceAll("\\", "/"), join(home, "one", "gone"))).rows, [["0", "main"], ["0", ""]]);
+});
+
+test("real: a branch changes though nothing else does", real, async () => {
+  let now = Date.now();
+  const at = repo("one", "main"), c = collector({ now: () => now });
+  register(claude());
+  main(lines({ ...asked(1, "Go"), cwd: at }));
+  const branch = async () => (await c.collect("t1c")).main.branch;
+  assert.equal(await branch(), "main");
+  repo("one", "next");
+  now += 29000;
+  assert.equal(await branch(), "main");
+  now += 1000;
+  assert.equal(await branch(), "next");
+});
+
+// An address that nobody has: Windows waits some 20 s for an answer.
+const SILENT = "\\\\192.0.2.1\\share";
+test("real: a network folder that doesn't answer doesn't hold up the rest", real, async () => {
+  const one = repo("one", "main");
+  const usual = (await look(one, one)).ms;
+  const { rows, ms } = await look(one, `${SILENT}\\app`);
+  assert.deepEqual(rows, [["0", "main"], ["6", ""]]);
+  assert.ok(ms < usual + 1500, `${ms} and ${usual}`);
+
+  // The same through the collector: its own run is stopped, and only that branch is missing.
+  const started = performance.now(), result = await collector().collect("t1c");
+  assert.ok(performance.now() - started < usual + 1500);
+  assert.deepEqual([result.state, result.main.branch, result.agents[0].branch], ["ok", "main", null]);
+  await Promise.all(lookups);
+  assert.equal(lookups.length, 1);
+  assert.ok(performance.now() - started < 8000, "it was stopped");
+});
+
+test("real: a repo can't send the user to another computer", real, async () => {
+  const one = repo("one", "main");
+  mkdirSync(join(home, "trap"));
+  for (const to of [`${SILENT}\\x`, "//192.0.2.1/share/x", "\\\\.\\pipe\\x"]) {
+    writeFileSync(join(home, "trap/.git"), `gitdir: ${to}\n`);
+    const { rows, ms } = await look(one, join(home, "trap"));
+    assert.deepEqual(rows, [["0", "main"], ["0", ""]], to);
+    assert.ok(ms < 5000, `${ms}`);
+  }
+});
+
+test("real: a folder behind a link is looked up apart, and one behind a junction isn't", real, async () => {
+  const one = repo("one", "main");
+  symlinkSync(one, join(home, "link"), "dir");
+  symlinkSync(one, join(home, "junction"), "junction");
+  assert.deepEqual((await look(join(home, "junction"), join(home, "link"))).rows, [["0", "main"], ["6", ""]]);
+  const c = collector();
+  await c.collect("t1c");
+  await Promise.all(lookups);
+  await sleep(0);
+  assert.equal((await c.collect("t1c")).agents[0].branch, "main");
+});
+
+// It gives this PC a new drive for a moment, so only in CI.
+test("real: a drive that is a shared folder is looked up apart", { skip: real.skip || (!process.env.CI && "only in CI") }, async () => {
+  const one = repo("one", "main"), share = `\\\\localhost\\${one[0]}$`;
+  execFileSync("net", ["use", "Q:", share], { stdio: "ignore" });
+  try {
+    const { rows } = await look(`${share}${one.slice(2)}`, `Q:${one.slice(2)}`);
+    assert.deepEqual(rows, [["6", ""], ["6", ""]]);
+    const { stdout } = await run(home, "-Branch", `./${PROJECT}/${NEW}/subagents/agent-a1.jsonl`);
+    assert.match(stdout, /\t0\tmain\n$/);
+    assert.match((await run(home, "-Branch", `./${PROJECT}/${NEW}.jsonl`)).stdout, /\t0\tmain\n$/);
+  } finally { execFileSync("net", ["use", "Q:", "/delete", "/y"], { stdio: "ignore" }); }
+});
+
+// --- Whether it can run, and what comes out. With each Windows policy: windows/policies.js.
+
+test("real: a script marked as downloaded says so, until it's unblocked", real, async () => {
+  write("projects/.keep", "");
+  register(claude());
+  mkdirSync(join(home, "it's a mod"));
+  const script = join(home, "it's a mod", "reader.ps1");
+  copyFileSync(SCRIPT, script);
+  const reader = new Reader({ exec, home, script }), c = new Collector({ reader });
+  assert.deepEqual([(await c.collect("t1c")).state, reader.problem], ["empty", null]);
+  writeFileSync(`${script}:Zone.Identifier`, "[ZoneTransfer]\r\nZoneId=3\r\n");
+  await c.collect("t1c");
+  assert.equal(reader.problem, "marked");
+  execFileSync(POWERSHELL, ["-NoProfile", "-Command", "Unblock-File -LiteralPath .\\reader.ps1"], { cwd: join(home, "it's a mod"), env: { ...process.env, PSModulePath: "" } });
+  assert.deepEqual([(await c.collect("t1c")).state, reader.problem], ["empty", null]);
+  writeFileSync(script, "if (");
+  await c.collect("t1c");
+  assert.equal(reader.problem, "failed", "a damaged one");
+  rmSync(script);
+  await c.collect("t1c");
+  assert.equal(reader.problem, "failed", "a missing one");
+});
+
+test("real: it works when PowerShell 7 started Herdr", real, async () => {
+  write("projects/.keep", "");
+  register(claude());
+  const env = { ...process.env, PSModulePath: `C:\\Program Files\\PowerShell\\7\\Modules;${process.env.PSModulePath}` };
+  const c = collector({ exec: (command, args, options) => exec(command, args, { ...options, env }) });
+  assert.equal((await c.collect("t1c")).state, "empty");
+});
+
+test("real: no prompt, folder, computer or user name leaves the script", real, async () => {
+  const at = join(home, SECRET), words = [SECRET, home, hostname(), userInfo().username, "pidDomain", "prompt"];
+  mkdirSync(at);
+  register(claude(), { cwd: at, name: SECRET, pidDomain: `win32:${hostname()}`, procStart: SECRET });
+  register(print(), { cwd: at, sessionId: SIDE, pidDomain: `win32:${hostname()}` });
+  main(lines({ ...asked(1, `prompt ${SECRET}`), cwd: at }, { ...said("msg_1", 2, usage(1), tool("Bash", { command: SECRET, file_path: SECRET })), cwd: at }));
+  meta("a1", { worktreePath: at });
+  const file = transcript("a1", lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${SILENT}\\${SECRET}` }));
+  const all = [], see = async (...args) => { const { code, stdout, stderr } = await run(home, ...args); all.push(stdout + stderr); return code; };
+  const { own } = pids("t1c"), front = ["-Foreground", claude().pid, "-Terminal", own];
+  assert.equal(await see(...front), 0);
+  assert.equal(await see("-Terminal", own), 0);
+  for (const bad of [`gitdir: ${SILENT}\\${SECRET}`, `gitdir: /${SECRET}`, SECRET]) {
+    writeFileSync(join(at, ".git"), bad);
+    assert.equal(await see(...front), 0);
+    assert.equal(await see("-Branch", `./${PROJECT}/${NEW}.jsonl`), 0);
+  }
+  assert.equal(await see(...front, "-Known", `./${SECRET}|${SECRET}*1:2:3*|${SECRET}`), 0);
+  writeFileSync(file, `{"cwd":"${SECRET}`);
+  write(`sessions/${claude().pid}.json`, `{"cwd":"${SECRET}`);
+  assert.equal(await see(...front), 0);
+  assert.equal(await see(...front, "-Budget", SECRET) !== 0, true, "a wrong argument");
+  all.pop(); // PowerShell's own message repeats the argument. The panel never shows it.
+  renameSync(join(home, ".claude"), join(home, "other"));
+  assert.equal(await see(...front), 3);
+  assert.match(all[0], /\ta\.js\t/);
+  assert.ok(all.length >= 11);
+  for (const output of all) for (const word of words) assert.ok(!output.toLowerCase().includes(word.toLowerCase()), word === home ? "the folder" : word);
+});
+
+test("real: after /clear, one run finds the new session and all its files", real, async () => {
+  register(claude());
+  main(lines(said("msg_1", 1, usage(1))));
+  meta("a1", {}, OLD);
+  const c = collector();
+  await c.collect("t1c");
+  register(claude(), { sessionId: OLD });
+  main(lines(said("msg_2", 1, usage(2))), OLD);
+  calls.length = 0;
+  const result = await c.collect("t1c");
+  assert.deepEqual([result.session.id, result.main.models, result.agents.length], [OLD, { "claude-a": tokens(2) }, 1]);
+  assert.equal(calls.filter((call) => call === "list").length, 1);
+});

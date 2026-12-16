@@ -4,7 +4,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { NEW, OLD, PROJECT, START, asked, at, compacted, home, lines, main, meta, register, said, tool, transcript, usage, write } from "./made-up.js";
-import { CANT_LOCK, claude, linesOf, lock, print, startClaudes } from "./system-mac.js";
+import { CANT_LOCK, claude, linesOf, lock, print, startClaudes } from "./system.js";
 
 startClaudes();
 const SESSION = `./${PROJECT}/${NEW}`, AGENTS = `${SESSION}/subagents/agent-`;

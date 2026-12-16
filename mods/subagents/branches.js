@@ -12,10 +12,10 @@ const LONGEST_NAME = 200;
 export const branchName = (raw) => [...(raw ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")].slice(0, LONGEST_NAME).join("").trim() || null;
 
 export class Branches {
-  /** `ask(path, { timeout })` runs a lookup for one transcript, and gives its exit code and what it printed. */
-  constructor({ ask, now }) {
-    this.ask = ask;
-    this.now = now;
+  /** `ask(path, { timeout })` runs a lookup for one transcript, and gives its exit code and what it printed. `again` is how
+   *  soon to ask again, `limit` the longest a lookup may take, and `atOnce` how many may run together. */
+  constructor({ ask, now, again = AGAIN_MS, limit = LIMIT_MS, atOnce = AT_ONCE }) {
+    Object.assign(this, { ask, now, again, limit, atOnce });
     this.all = new Map(); // agent ID -> { name, run, at, wait, silent, failures }. By ID, because /clear moves transcripts.
   }
 
@@ -35,25 +35,25 @@ export class Branches {
     let running = 0;
     for (const [id, entry] of this.all) {
       if (!ids.has(id)) entry.run = null;
-      else if (entry.run && now - entry.run.at > LIMIT_MS) this.noAnswer(entry);
+      else if (entry.run && now - entry.run.at > this.limit) this.noAnswer(entry);
       if (entry.run) running++;
     }
     for (const [id] of live) if (!this.all.has(id)) this.all.set(id, { name: null, run: null, at: 0, wait: 0, silent: false, failures: 0 });
     // If the clock has gone back, the last time is in the future, and that counts as having waited.
     const due = live.map(([id, path]) => ({ path, entry: this.all.get(id) })).filter(({ entry }) => !entry.run && Math.abs(now - entry.at) >= entry.wait)
       .sort((a, b) => a.entry.at + a.entry.wait - b.entry.at - b.entry.wait);
-    for (const { path, entry } of due.slice(0, Math.max(0, AT_ONCE - running))) this.look(path, entry);
+    for (const { path, entry } of due.slice(0, Math.max(0, this.atOnce - running))) this.look(path, entry);
   }
 
   async look(path, entry) {
     const run = (entry.run = { at: this.now() });
     entry.at = run.at;
-    entry.wait = AGAIN_MS;
+    entry.wait = this.again;
     let result;
     // Each has its own process, so one that waits doesn't hold up the others.
-    try { result = await this.ask(path, { timeout: LIMIT_MS }); } catch { /* It took too long. */ }
+    try { result = await this.ask(path, { timeout: this.limit }); } catch { /* It took too long. */ }
     if (entry.run !== run) return;
-    if (this.now() - run.at > LIMIT_MS) return this.noAnswer(entry);
+    if (this.now() - run.at > this.limit) return this.noAnswer(entry);
     if (result?.code === 4) return this.backOff(entry);
     if (result?.code !== 0 && result?.code !== 5) return this.noAnswer(entry);
     entry.run = null;

@@ -15,11 +15,12 @@ export let claude, print, other;
 const fakeClaude = (terminal, ...args) => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ...args], {
   env: { A_TOKEN: SECRET, HC_TERMINAL_ID: terminal, MY_HC_TERMINAL_ID: "t77", Z_TOKEN: `two words HC_TERMINAL_ID=t88 ${SECRET}` }, stdio: "ignore",
 });
-/** For a test file that needs them: `claude` and `print` in terminal t1c, and `other` in t2. */
-export function startClaudes() {
+/** For a test file that needs them: `claude` and `print` in terminal t1c, and `other` in t2. Says when they are `ready`. */
+export function startClaudes(ready = () => {}) {
   before(async () => {
     [claude, print, other] = [fakeClaude("t1c"), fakeClaude("t1c"), fakeClaude("t2", "HC_TERMINAL_ID=t1c", "say HC_TERMINAL_ID=t1c please")];
     await Promise.all([claude, print, other].map((child) => new Promise((done) => child.once("spawn", done))));
+    ready();
   });
   after(() => [claude, print, other].forEach((child) => child.kill()));
 }
@@ -50,7 +51,8 @@ export const lookUp = (home, path, env = process.env) => new Promise((done) => e
 
 /** Makes a file or folder impossible to read, and undoes it. */
 export const lock = (path) => chmodSync(path, 0), unlock = (path) => chmodSync(path, 0o755);
-export const CANT_LOCK = process.getuid() === 0 && "root can read everything";
+export const CANT_LOCK = process.getuid?.() === 0 && "root can read everything";
 
-/** The hardest names a folder can have here. */
+/** The hardest names a file and a folder can have here. */
+export const HARD_FILE = { path: '/Users/me/my app/a "b" \\ ñ.md', name: 'a "b" \\ ñ.md' };
 export const NAMES = ["my app", `it's "q"`, "a\\b\\", "\\n", "ñandú é", "$(touch x) `id` *", "-n", " x "];

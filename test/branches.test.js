@@ -10,7 +10,7 @@ import { Branches, branchName } from "../mods/subagents/branches.js";
 import { Collector } from "../mods/subagents/collect.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
 import { BRANCH, LIST } from "../mods/subagents/script.js";
-import { CANT_LOCK, NAMES, lock, lookUp, unlock } from "./system-mac.js";
+import { CANT_LOCK, NAMES, lock, lookUp, unlock } from "./system.js";
 
 const SECRET = "s3cret-folder";
 const TRANSCRIPT = "./-p/session.jsonl";

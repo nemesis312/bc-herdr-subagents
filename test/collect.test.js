@@ -7,7 +7,7 @@ import test from "node:test";
 import { Collector, pickSession } from "../mods/subagents/collect.js";
 import { usageByModel } from "../mods/subagents/model.js";
 import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, at, calls, compacted, folder, home, keepsTheLastGood, lines, lookups, main, meta, outputs, register, reply, said, silent, tokens, tool, transcript, usage, write } from "./made-up.js";
-import { CANT_LOCK, Reader, TWO_REFRESHES, claude, exec, lock, other, print, startClaudes, unlock } from "./system-mac.js";
+import { CANT_LOCK, HARD_FILE, Reader, TWO_REFRESHES, claude, exec, lock, other, print, startClaudes, unlock } from "./system.js";
 
 startClaudes();
 const collector = ({ exec: run = exec, now } = {}) => new Collector({ reader: new Reader({ exec: run, home, now }), now });
@@ -303,7 +303,7 @@ test("a half-written or empty meta.json keeps what it said before", async () => 
 test("the current tool, with a file name for file tools only", async () => {
   register(claude);
   const cases = [
-    ["Read", { file_path: "/Users/me/my app/a \"b\" \\ ñ.md" }, "a \"b\" \\ ñ.md"],
+    ["Read", { file_path: HARD_FILE.path }, HARD_FILE.name],
     ["Edit", { replace_all: false, file_path: "/x/a.js", old_string: "file_path", new_string: "y" }, "a.js"],
     ["Write", { file_path: "b.js", content: "/x/c.js" }, "b.js"],
     ["NotebookEdit", { notebook_path: "/x/n.ipynb", new_source: "z" }, "n.ipynb"],

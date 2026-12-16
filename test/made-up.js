@@ -1,5 +1,5 @@
 // Made-up sessions, written as Claude Code writes them in a temporary home. Nothing here knows how they are read, so
-// the same sessions and results can test every reader. What depends on the system is in system-mac.js.
+// the same sessions and results can test every reader. What depends on the system is in system.js.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,8 @@ import { afterEach, beforeEach } from "node:test";
 export const NEW = "11111111-1111-4111-8111-111111111111", OLD = "22222222-2222-4222-8222-222222222222", SIDE = "33333333-3333-4333-8333-333333333333";
 export const PROJECT = "-Users-me-my-app";
 export const SECRET = "s3cret-value";
-export const START = Date.parse("2026-01-01T10:00:00.000Z");
+// Far ahead, as a reader may check that Claude's stand-ins, which start now, didn't start after their session did.
+export const START = Date.parse("2099-01-01T10:00:00.000Z");
 export const at = (seconds) => new Date(START + seconds * 1000).toISOString();
 
 export let home;
