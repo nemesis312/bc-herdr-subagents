@@ -12,7 +12,7 @@ import { POWERSHELL, WHY, WindowsReader, describe } from "../mods/subagents/read
 import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, calls, folder, home, lines, lookups, main, meta, outputs, register, said, tokens, tool, transcript, usage, write } from "./made-up.js";
 
 const WINDOWS = process.platform === "win32", real = { skip: !WINDOWS && "it needs Windows" };
-const { Reader, SCRIPT, claude, exec, pids, print, run, startClaudes, startTerminal } = await load();
+const { Reader, SCRIPT, claude, exec, logged, pids, print, run, startClaudes, startTerminal } = await load();
 /** Like an import, but `claude` and `print` are functions: they aren't known until the tests start. */
 async function load() {
   const system = await import("./system-windows.js");
@@ -387,6 +387,62 @@ test("real: a repo can't send the user to another computer", real, async () => {
   }
 });
 
+test("real: no link in a repo leads to another computer", real, async () => {
+  const one = repo("one", "main"), at = (...parts) => join(home, "trap", ...parts);
+  // A folder that links to the network in the middle of the way, and one that a junction hides.
+  symlinkSync(SILENT, join(home, "away"), "dir");
+  symlinkSync(join(home, "away"), join(home, "hidden"), "junction");
+  const traps = {
+    ".git is a link to a folder": () => symlinkSync(`${SILENT}\\x`, at(".git"), "dir"),
+    ".git is a link to a file": () => symlinkSync(`${SILENT}\\x`, at(".git"), "file"),
+    ".git is a link to a link": () => symlinkSync(join(home, "away"), at(".git"), "dir"),
+    "HEAD is a link": () => { mkdirSync(at(".git")); symlinkSync(`${SILENT}\\HEAD`, at(".git/HEAD"), "file"); },
+    "gitdir: goes through a link": () => writeFileSync(at(".git"), `gitdir: ${join(home, "away", "x")}\n`),
+    "gitdir: goes through a relative path to a link": () => writeFileSync(at(".git"), "gitdir: ../away/x\n"),
+    "gitdir: goes through a junction to a link": () => writeFileSync(at(".git"), `gitdir: ${join(home, "hidden", "x")}\n`),
+    "gitdir: leads to a HEAD that is a link": () => { mkdirSync(at("data")); symlinkSync(`${SILENT}\\HEAD`, at("data/HEAD"), "file"); writeFileSync(at(".git"), "gitdir: data\n"); },
+  };
+  const usual = (await look(one, one)).ms;
+  for (const [name, set] of Object.entries(traps)) {
+    rmSync(at(), { recursive: true, force: true });
+    mkdirSync(at());
+    set();
+    const { rows, ms } = await look(one, at());
+    assert.deepEqual(rows, [["0", "main"], ["0", ""]], name);
+    assert.ok(ms < usual + 1500, `${name}: ${ms} and ${usual}`);
+    let now = Date.now();
+    const c = collector({ now: () => now });
+    for (let i = 0; i < 3; i++) { assert.equal((await c.collect("t1c")).agents[0].branch, null, name); now += 1000; }
+    assert.equal(lookups.length, 0, `${name}: nothing is looked up apart`);
+  }
+});
+
+test("real: links in a repo that stay on this computer work", real, async () => {
+  const one = repo("one", "main");
+  for (const [name, type] of [["by-link", "dir"], ["by-junction", "junction"]]) {
+    mkdirSync(join(home, name));
+    symlinkSync(join(one, ".git"), join(home, name, ".git"), type);
+    assert.deepEqual((await look(one, join(home, name))).rows[1], ["0", "main"], name);
+  }
+  symlinkSync(one, join(home, "to-one"), "dir");
+  mkdirSync(join(home, "worktree"));
+  writeFileSync(join(home, "worktree/.git"), "gitdir: ../to-one/.git\n");
+  assert.deepEqual((await look(one, join(home, "worktree"))).rows[1], ["0", "main"], "gitdir: through a link");
+});
+
+test("real: a .git file or a HEAD that is only in the cloud is looked up apart", real, async () => {
+  const one = repo("one", "main");
+  mkdirSync(join(home, "wt"));
+  writeFileSync(join(home, "wt/.git"), "gitdir: ../one/.git\n");
+  const offline = (path, sign) => execFileSync("attrib", [`${sign}O`, join(home, path)]);
+  for (const path of ["wt/.git", "one/.git/HEAD"]) {
+    offline(path, "+");
+    assert.deepEqual((await look(home, join(home, "wt"))).rows[1], ["6", ""], path);
+    offline(path, "-");
+  }
+  assert.deepEqual((await look(one, join(home, "wt"))).rows[1], ["0", "main"]);
+});
+
 test("real: a folder behind a link is looked up apart, and one behind a junction isn't", real, async () => {
   const one = repo("one", "main");
   symlinkSync(one, join(home, "link"), "dir");
@@ -444,13 +500,14 @@ test("real: it works when PowerShell 7 started Herdr", real, async () => {
 });
 
 test("real: no prompt, folder, computer or user name leaves the script", real, async () => {
-  const at = join(home, SECRET), words = [SECRET, home, hostname(), userInfo().username, "pidDomain", "prompt"];
+  const at = join(home, SECRET), project = at.replace(/[^A-Za-z0-9]/g, "-"); // As Claude Code names it, with the whole path.
+  const words = [SECRET, home, project, hostname(), userInfo().username, "pidDomain", "prompt"];
   mkdirSync(at);
   register(claude(), { cwd: at, name: SECRET, pidDomain: `win32:${hostname()}`, procStart: SECRET });
   register(print(), { cwd: at, sessionId: SIDE, pidDomain: `win32:${hostname()}` });
-  main(lines({ ...asked(1, `prompt ${SECRET}`), cwd: at }, { ...said("msg_1", 2, usage(1), tool("Bash", { command: SECRET, file_path: SECRET })), cwd: at }));
-  meta("a1", { worktreePath: at });
-  const file = transcript("a1", lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${SILENT}\\${SECRET}` }));
+  write(`${folder(NEW, project)}.jsonl`, lines({ ...asked(1, `prompt ${SECRET}`), cwd: at }, { ...said("msg_1", 2, usage(1), tool("Bash", { command: SECRET, file_path: SECRET })), cwd: at }));
+  write(`${folder(NEW, project)}/subagents/agent-a1.meta.json`, JSON.stringify({ agentType: "Explore", description: "Task", worktreePath: at }));
+  const file = write(`${folder(NEW, project)}/subagents/agent-a1.jsonl`, lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${SILENT}\\${SECRET}` }));
   const all = [], see = async (...args) => { const { code, stdout, stderr } = await run(home, ...args); all.push(stdout + stderr); return code; };
   const { own } = pids("t1c"), front = ["-Foreground", claude().pid, "-Terminal", own];
   assert.equal(await see(...front), 0);
@@ -458,7 +515,7 @@ test("real: no prompt, folder, computer or user name leaves the script", real, a
   for (const bad of [`gitdir: ${SILENT}\\${SECRET}`, `gitdir: /${SECRET}`, SECRET]) {
     writeFileSync(join(at, ".git"), bad);
     assert.equal(await see(...front), 0);
-    assert.equal(await see("-Branch", `./${PROJECT}/${NEW}.jsonl`), 0);
+    assert.equal(await see("-Branch", `./${project}/${NEW}.jsonl`), 0);
   }
   assert.equal(await see(...front, "-Known", `./${SECRET}|${SECRET}*1:2:3*|${SECRET}`), 0);
   writeFileSync(file, `{"cwd":"${SECRET}`);
@@ -469,8 +526,40 @@ test("real: no prompt, folder, computer or user name leaves the script", real, a
   renameSync(join(home, ".claude"), join(home, "other"));
   assert.equal(await see(...front), 3);
   assert.match(all[0], /\ta\.js\t/);
+  assert.equal(all[0].match(/^T\t/gm).length, 2);
   assert.ok(all.length >= 11);
   for (const output of all) for (const word of words) assert.ok(!output.toLowerCase().includes(word.toLowerCase()), word === home ? "the folder" : word);
+});
+
+// Windows writes the whole command line of each start of PowerShell in a log that other programs can read.
+test("real: nothing private is in Windows' log", real, async () => {
+  const since = new Date(Date.now() - 1000), word = `l0g${Date.now()}`, session = `${String(Date.now()).slice(-8)}-1111-4111-8111-111111111111`, id = `a${Date.now()}`;
+  const mod = join(home, word, "mods/subagents"), at = repo(`${word}/app`, word), project = at.replace(/[^A-Za-z0-9]/g, "-");
+  mkdirSync(mod, { recursive: true });
+  copyFileSync(SCRIPT, join(mod, "reader.ps1"));
+  symlinkSync(at, join(home, word, "link"), "dir"); // So that its branch has a run of its own.
+  register(claude(), { sessionId: session });
+  write(`${folder(session, project)}.jsonl`, lines({ ...said("msg_1", 1, usage(1)), cwd: at }));
+  const agent = (n) => `${folder(session, project)}/subagents/agent-${id}${n}`;
+  for (const n of [1, 2]) {
+    write(`${agent(n)}.meta.json`, JSON.stringify({ agentType: word, description: word }));
+    write(`${agent(n)}.jsonl`, lines({ ...said("msg_2", 1, usage(2)), cwd: join(home, word, "link") }));
+  }
+  let now = Date.now();
+  const c = collector({ script: join(mod, "reader.ps1"), now: () => now });
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await c.collect("t1c")).agents[0].type, word);
+    write(`${agent(1)}.jsonl`, lines({ ...said("msg_2", 1, usage(3 + i)), cwd: at }));
+    now += 31000;
+  }
+  await Promise.all(lookups);
+  writeFileSync(join(mod, "reader.ps1"), "if (");
+  await c.collect("t1c"); // Why it failed is asked for too.
+  assert.ok(lookups.length > 0);
+  await sleep(2000);
+  const entries = logged(since).map(({ text }) => text.toLowerCase());
+  assert.ok(entries.some((text) => text.includes("reader.ps1")), "Windows does write them down");
+  for (const private_ of [word, session, id, project]) assert.equal(entries.filter((text) => text.includes(private_.toLowerCase())).length, 0, private_ === project ? "the project" : private_);
 });
 
 test("real: after /clear, one run finds the new session and all its files", real, async () => {

@@ -80,6 +80,16 @@ export async function linesOf(terminal) {
   return stdout.replace(/^B\t.*\n/gm, "");
 }
 
+/** What Windows wrote in its event log about PowerShell since then, of any program: the kind and the text of each entry. */
+export function logged(since) {
+  const read = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+foreach ($log in 'Windows PowerShell', 'Microsoft-Windows-PowerShell/Operational') {
+  foreach ($entry in Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = [DateTime]::Parse('${since.toISOString()}') } -ErrorAction SilentlyContinue) { ConvertTo-Json -Compress @{ id = $entry.Id; text = $entry.ToXml() } }
+}`;
+  const text = execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", read], { encoding: "utf8", maxBuffer: 512 << 20, env: { ...process.env, PSModulePath: "" } });
+  return text.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+}
+
 /** The branch lookup of one transcript, with the code and the text that the macOS script gives. */
 export async function lookUp(home, path) {
   const { code, stdout, stderr } = await run(home, "-Branch", path);

@@ -51,6 +51,33 @@ test("a company's policy wins, and the reader says so", async () => {
   assert.deepEqual(await see(), ["empty", null]);
 });
 
+test("what the person chose for this PC or for themselves is respected, also when it changes", async () => {
+  const OWN = "Software\\Microsoft\\PowerShell\\1\\ShellIds\\Microsoft.PowerShell", name = ["/v", "ExecutionPolicy"];
+  for (const hive of ["HKCU", "HKLM"]) {
+    const key = `${hive}\\${OWN}`;
+    try {
+      for (const [policy, expected] of [["AllSigned", "forbidden"], ["Restricted", "forbidden"], ["RemoteSigned", null], ["Unrestricted", null], ["Bypass", null]]) {
+        set(key, "ExecutionPolicy", "REG_SZ", policy);
+        assert.deepEqual(await see(), [expected ? "unreadable" : "empty", expected], `${hive}: ${policy}`);
+      }
+      // A company's choice counts more.
+      set(key, "ExecutionPolicy", "REG_SZ", "AllSigned");
+      set(POLICY, "EnableScripts", "REG_DWORD", "1");
+      set(POLICY, "ExecutionPolicy", "REG_SZ", "RemoteSigned");
+      assert.deepEqual(await see(), ["empty", null], `${hive}: the company allows it`);
+      clear(POLICY);
+      clear(key, ...name);
+      const reader = new system.Reader({ exec: system.exec, home }), c = new Collector({ reader });
+      assert.equal((await c.collect("t1c")).state, "empty");
+      set(key, "ExecutionPolicy", "REG_SZ", "AllSigned");
+      for (let i = 0; i < 3; i++) await c.collect("t1c");
+      assert.deepEqual([(await c.collect("t1c")).state, reader.problem], ["unreadable", "forbidden"], `${hive}: with the panel open`);
+      clear(key, ...name);
+      assert.deepEqual([(await c.collect("t1c")).state, reader.problem], ["empty", null], `${hive}: and back`);
+    } finally { clear(POLICY); clear(key, ...name); }
+  }
+});
+
 test("PowerShell restricted by the company (constrained language) is forbidden too", async () => {
   try {
     set(MACHINE, "__PSLockdownPolicy", "REG_SZ", "4");
