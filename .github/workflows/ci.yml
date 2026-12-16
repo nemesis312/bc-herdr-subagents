@@ -48,3 +48,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: cmd
         run: node test/windows/speed.js
+      - name: Probe (temporary)
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: node test/windows/probe.js & powershell -NoProfile -ExecutionPolicy Bypass -File test\windows\first-speed.ps1

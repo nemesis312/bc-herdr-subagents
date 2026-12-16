@@ -474,10 +474,11 @@ function Read-All {
   # The small ones first. If not all fit in the time of this run, what was read is kept, and the next one goes on.
   $stale = @(foreach ($file in $transcripts) { if (Test-Stale $file) { $file } })
   $sizes = [long[]]@(foreach ($file in $stale) { $file.size })
-  $stale = [object[]]$stale
-  [Array]::Sort($sizes, $stale)
+  $order = [int[]]@(for ($i = 0; $i -lt $stale.Length; $i++) { $i })
+  [Array]::Sort($sizes, $order)
   $read = 0; $began = $clock.ElapsedMilliseconds
-  foreach ($file in $stale) {
+  foreach ($i in $order) {
+    $file = $stale[$i]
     # Until it knows how fast this PC is, it expects 20 MB per second.
     $perByte = if ($read -gt 5MB) { 1.5 * ($clock.ElapsedMilliseconds - $began) / $read } else { 0.00005 }
     if ($read -and $clock.ElapsedMilliseconds + $file.size * $perByte -gt $Budget) { $out.Add('I'); break }
@@ -488,7 +489,7 @@ function Read-All {
   # Branches never take long: those left out are asked for again the next time.
   $began = $clock.ElapsedMilliseconds
   foreach ($file in $transcripts) {
-    if ($clock.ElapsedMilliseconds - $began -gt 200 -or $clock.ElapsedMilliseconds -gt $Budget) { break }
+    if ($clock.ElapsedMilliseconds - $began -gt 100 -or $clock.ElapsedMilliseconds -gt $Budget) { break }
     if ($asked.Contains($file.path) -or (-not $knownTranscripts.ContainsKey($file.path) -and -not $file.finished)) { Add-Branch $file.path $file.full $false }
   }
 }
