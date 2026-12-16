@@ -159,7 +159,16 @@ function Find-Transcripts([string]$session) {
   $newest[''] = $null # The main one, which has no ID. This keeps its place, the first.
   $hex = [regex]'^[0-9a-f]+\z'
   $epoch = $epoch; $out = $out; $special = $special; $json = $json # Variables of the function itself are much faster.
-  $projects = @(foreach ($folder in [IO.Directory]::GetDirectories("$root\projects")) { , @($folder, [IO.FileInfo]::new("$folder\$session.jsonl")) })
+  # A folder's name is made of the working folder, so the lines have its mark instead. Folders made at the same moment have
+  # the same one, so the second of them gets "-2" after it, and so on.
+  $folderNames = [IO.Directory]::GetDirectories("$root\projects"); [Array]::Sort($folderNames, [StringComparer]::Ordinal)
+  $marks = @{}
+  $projects = @(foreach ($folder in $folderNames) {
+    $name = "$([IO.Directory]::GetCreationTimeUtc($folder).Ticks % 10000000000)"
+    $count = $marks[$name] = 1 + $marks[$name]
+    if ($count -gt 1) { $name += "-$count" }
+    , @($folder, [IO.FileInfo]::new("$folder\$session.jsonl"), "./$name")
+  })
   # Nothing is known, unless it's about this session.
   $before = 0; $unread = $later = $waiting = Read-List ''
   if ($Branch) { $before = [long]::MaxValue } # Nothing has to be read.
@@ -167,11 +176,9 @@ function Find-Transcripts([string]$session) {
     $before = $Since; $unread = Read-List $Again; $later = Read-List $Same; $waiting = Read-List $Wait
   }
   foreach ($each in $projects) {
-    $folder, $info = $each
+    $folder, $info, $project = $each
     $agents = "$folder\$session\subagents"; $called = [IO.Directory]::Exists($agents)
     if (-not $info.Exists -and -not $called) { continue }
-    # The folder's name is made of the working folder, so the lines have its mark instead.
-    $project = "./$([IO.Directory]::GetCreationTimeUtc($folder).Ticks % 10000000000)"
     # What to look at: the name in the lines, the file, and the agent's ID.
     $files = [Collections.Generic.List[object]]::new()
     if ($info.Exists) { $files.Add(@("$project/$session.jsonl", $info, '', $false)) }

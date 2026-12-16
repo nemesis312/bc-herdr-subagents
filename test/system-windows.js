@@ -57,7 +57,11 @@ function named(home, text) {
   const projects = join(home, ".claude/projects");
   let folders = [];
   try { folders = readdirSync(projects); } catch { /* A test took them away. */ }
-  return folders.reduce((all, name) => all.replaceAll(`./${markOf(join(projects, name))}/`, `./${name}/`), text);
+  const count = {}; // Those made at the same moment have a number after it, in the order of their names.
+  return folders.sort().reduce((all, name) => {
+    const mark = markOf(join(projects, name)), n = (count[mark] = (count[mark] ?? 0) + 1);
+    return all.replaceAll(`./${mark}${n > 1 ? `-${n}` : ""}/`, `./${name}/`);
+  }, text);
 }
 
 /** The script looks in the user's own folder unless it's told otherwise, which only tests do. */

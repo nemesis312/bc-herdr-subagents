@@ -357,6 +357,23 @@ test("real: a meta.json that didn't change isn't read again", real, async () => 
   assert.equal(await task(), "four!");
 });
 
+test("real: project folders made at the same moment aren't mixed up", real, async () => {
+  register(claude());
+  main(lines(said("msg_1", 1, usage(5))));
+  for (const [project, seconds, description] of [["-a", 100, "Old"], ["-b", 300, "New"], ["-c", 200, "Older"]]) {
+    const base = `${folder(NEW, project)}/subagents/agent-a1`;
+    for (const file of [write(`${base}.jsonl`, lines(said("msg_2", 1, usage(seconds)))), write(`${base}.meta.json`, JSON.stringify({ agentType: "Explore", description }))]) utimesSync(file, START / 1000 + seconds, START / 1000 + seconds);
+  }
+  execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "foreach ($folder in [IO.Directory]::GetDirectories($env:PROJECTS)) { [IO.Directory]::SetCreationTimeUtc($folder, [DateTime]::new(2026, 1, 1)) }"],
+    { env: { ...process.env, PROJECTS: join(home, ".claude/projects") } });
+  assert.equal(new Set(["-a", "-b", "-c", PROJECT].map((name) => markOf(join(home, ".claude/projects", name)))).size, 1);
+  const c = collector();
+  for (let n = 0; n < 2; n++) {
+    const { agents: [agent], main: { models } } = await c.collect("t1c");
+    assert.deepEqual([agent.task, agent.models, models], ["New", { "claude-a": tokens(300) }, { "claude-a": tokens(5) }]);
+  }
+});
+
 test("real: a session with 300 agents", real, async () => {
   register(claude());
   main(lines(said("msg_1", 1, usage(1))));
