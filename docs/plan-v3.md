@@ -86,7 +86,7 @@ v3 was planned for macOS before the mod ran on Windows. Both now have the same s
 
 Windows' own tests only run on GitHub, so the branch was pushed as a draft pull request. That made it public. `main` hasn't changed.
 
-Until task 4, CONTRIBUTING's rule that no prompts may leave the scripts isn't right for this branch: `PROMPTS` and `reader.ps1 -Prompts` print what was typed, once the section is turned on.
+`PROMPTS` and `reader.ps1 -Prompts` print what was typed, once the section is turned on. CONTRIBUTING has it as the one exception to its rule that no prompts may leave the scripts.
 
 ## Files
 
@@ -162,8 +162,8 @@ Chosen while building it:
 
 ### 4. Review and documentation [2]
 
-- [ ] Code review and security review, with their findings fixed. Security looks at text that reaches the panel, error messages, and anything that could show someone else's text as yours.
-- [ ] README, RECIPE and CONTRIBUTING no longer say that prompts never leave the script. They say what is read, when, and that it stays in memory.
+- [x] Code review and security review, with their findings fixed. Security looks at text that reaches the panel, error messages, and anything that could show someone else's text as yours.
+- [x] README, RECIPE and CONTRIBUTING no longer say that prompts never leave the script. They say what is read, when, and that it stays in memory.
 
 ### 5. Live check [2]
 
@@ -175,7 +175,7 @@ Chosen while building it:
 
 1, 1b, 3, 2, then you try it in Herdr, then 4 and 5. The section is off by default before it can show anything.
 
-All work happens on a local branch. You run the installer. Nothing is pushed without asking you first. The gallery copies from `main`, so a push there is the release.
+You run the installer. The work is in a draft pull request, pushed with your OK. Nothing goes to `main` without asking you first. The gallery copies from `main`, so a push there is the release.
 
 ## Risks
 

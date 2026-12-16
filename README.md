@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/nemesis312/bc-herdr-subagents/actions/workflows/ci.yml/badge.svg)](https://github.com/nemesis312/bc-herdr-subagents/actions/workflows/ci.yml)
 
-A panel for the [Herdr](https://herdr.dev) desktop app that shows the subagents of the Claude Code session in the current tab: which ones are running, who called whom, which model, effort, context and branch each one has, how much of your plan limits is used, and how many tokens each model has used.
+A panel for the [Herdr](https://herdr.dev) desktop app that shows the subagents of the Claude Code session in the current tab: which ones are running, who called whom, which model, effort, context and branch each one has, how much of your plan limits is used, and how many tokens each model has used. If you turn it on, it also lists what you typed in that session.
 
 ![The panel for a session with 33 finished agents: Claude's box with lines to its last two agents and to a box that says 31 done, the details of Claude, Plan limits with 28% and 10% used, and token bars per model](docs/images/panel.png)
 
@@ -36,7 +36,7 @@ Then with the version `95d02c1`:
 - It was open for about 30 minutes without errors in Herdr, with Claude idle most of the time. It read about once a minute while idle, and none of the 46 starts in Windows' log had the user's name.
 - The light and the dark theme looked right, and no console windows flashed.
 
-Not tried on a real PC yet: the two steps of [Windows without Node.js](#windows-without-nodejs) as they are written here, installing in a normal PowerShell window, removing the panel or the plugin, 30 minutes of constant work, and the fix above. The mod's own tests haven't run on that PC either, only on GitHub's Windows computers.
+Not tried on a real PC yet: the two steps of [Windows without Node.js](#windows-without-nodejs) as they are written here, installing in a normal PowerShell window, removing the panel or the plugin, 30 minutes of constant work, the [Your messages](#your-messages) section, and the fix above. The mod's own tests haven't run on that PC either, only on GitHub's Windows computers.
 
 ## Install
 
@@ -163,9 +163,21 @@ It needs the optional [plugin](#plan-limits-plugin). Without it, the section sho
 
 Output tokens per model, split by agent.
 
+### Your messages
+
+What you typed in the Claude Code session of the current tab, newest first, each with its time. Slash commands and `!` commands are there too, without their output.
+
+This section is off by default, also if you update from a version without it. To turn it on, click the button at the top right of the panel and then the switch next to "Your messages".
+
+- It lists the latest 5. **Show all** lists the rest, up to the last 200.
+- Click a message to read it whole, and click it again to close it. **Copy**, below an open message, puts its text on the clipboard.
+- After `/clear` the list starts again, because that is a new session.
+
+**Messages show as plain text, also any password or key that you typed.** Keep that in mind when you share your screen or take a screenshot. Programs on your computer can also save a picture of Herdr's window with `herdr-app shot`, even when it is covered or minimized. [Privacy](#privacy) says what happens to the text.
+
 ### Settings
 
-The button at the top right of the panel opens a list of the three sections: Agents, Plan limits and Model usage. Switch each one on or off, move it up or down, or choose "Reset to default". Changes apply at once to every open panel and are remembered.
+The button at the top right of the panel opens a list of the four sections: Agents, Plan limits, Model usage and Your messages, which is off by default. Switch each one on or off, move it up or down, or choose "Reset to default". Changes apply at once to every open panel and are remembered.
 
 ### Status
 
@@ -193,6 +205,15 @@ Colors come from your Herdr theme.
 - If a setting moved Claude Code's plugin folder, the panel doesn't find the plugin's file. It looks in `~/.claude/plugins/data/bc-plan-limits-bc-herdr-subagents/`.
 - An agent that works in a repo other than its folder shows its folder's branch, or none.
 
+In [Your messages](#your-messages):
+
+- A message over 10,000 bytes shows only its time and "Too long to show here", without Copy. An accented letter or a line break takes 2 bytes.
+- If several Claude sessions may belong to the tab and the panel can't tell which one does, it says so and shows no messages. If there is only one, it counts as the tab's, also when you started it in tmux or an editor from that tab.
+- Messages that other agents or terminals send with Herdr's `hc` are left out. With `notes = false` in `hc`'s settings they can't be told apart from yours, so they are listed too.
+- Characters that could make a text look like another one show as "�". Copy gives the exact text.
+- Some slash commands, such as `/exit`, may be missing, because Claude Code doesn't save them.
+- Messages sent by other programs that drive Claude Code don't show.
+
 ### macOS asks about folders
 
 To read an agent's branch, Herdr opens the agent's working folder. macOS may ask once for each protected place, such as Documents, Desktop or Downloads. If you refuse, only the branch is missing: everything else keeps working.
@@ -216,7 +237,7 @@ To read an agent's branch, Herdr opens the agent's working folder. macOS may ask
 
 **Windows' own log.** Windows writes down each time PowerShell starts, in an event log called "Windows PowerShell". No program can switch that off for itself.
 
-- *Measured on GitHub's Windows:* each start adds about 12 KB. What the panel writes there is only numbers: no folders, names or session IDs. The log keeps 15 MB unless someone changed it, and then drops the oldest entries.
+- *Measured on GitHub's Windows:* each start adds about 12 KB. What the panel writes there is only numbers: no folders, names or session IDs. While [Your messages](#your-messages) is on, there is also a switch that says so, `-Prompts`, and nothing of what you typed. The log keeps 15 MB unless someone changed it, and then drops the oldest entries.
 - *Expected from that:* while Claude works without a pause, the panel starts PowerShell about every 6 seconds, which fills the log in about 2 hours of constant work. Older entries, also those of other programs, are then gone. Most people never look at this log. If you or your company need it, make it larger or close the panel when you don't use it.
 - *Expected, but not tried:* some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and where it is, which usually includes your user name. Your prompts and Claude's answers aren't part of that text.
 
@@ -259,22 +280,24 @@ The mod reads files that Claude Code already keeps in `~/.claude`. It never writ
 What the mod reads:
 
 - Claude Code's list of open sessions, its transcripts and its agent metadata, in `~/.claude`.
-- The working folders of the main session and of each active agent, to find their branches. Those folders stay inside the shell script. The script looks for `.git` in each and in the folders above it, follows the folder a `gitdir:` line names when `.git` is a file, and reads `HEAD`. Only the branch name reaches the mod, without control characters and with a length limit.
+- The working folders of the main session and of each active agent, to find their branches. Those folders stay inside the script. On macOS, the name Claude Code gives the project's folder, made from the one where the session started, also stays in the panel's memory and is never shown. The script looks for `.git` in each and in the folders above it, follows the folder a `gitdir:` line names when `.git` is a file, and reads `HEAD`. Only the branch name reaches the mod, without control characters and with a length limit.
 - The plugin's file, if it is there.
 
 What it takes from them:
 
 - From the list of sessions: the session's ID, start time, kind and whether it is busy.
-- From a transcript: message IDs, model names, effort, token counts, whether it was compacted, times and tool names, plus the file name for Read, Edit, Write and NotebookEdit. Message IDs stay in the shell script that filters the transcript. Prompts, answers and commands never leave that script.
+- From a transcript: message IDs, model names, effort, token counts, whether it was compacted, times and tool names, plus the file name for Read, Edit, Write and NotebookEdit. Message IDs stay in the script that filters the transcript. So do answers, the commands that Claude runs, and what you typed, with the one exception below.
 - From agent metadata: the agent's type, its short task description, its model, its parent, whether it finished or was stopped, its worktree branch name if it has one, and whether that worktree was removed.
-- From a Claude process, on macOS: only its Herdr terminal ID. The rest of the process's environment is never kept or logged.
+- From a Claude process, on macOS: only its Herdr terminal ID and when it started. The rest of the process's environment is never kept or logged. If several may be the tab's, also the numbers of all processes and of their parents.
 - From Windows' list of processes: their numbers, their parents' numbers and when they started, to find the Claude of the tab. Never their environment or what they were started with.
 
-It sends nothing anywhere. On Windows, if an agent works in a folder of another computer, the panel opens that folder to find its branch, as the agent itself does. [Windows' own log](#on-windows) notes each read, without private details.
+**The exception: [Your messages](#your-messages).** Only while that section is on, the mod also takes what you typed in the tab's session, with the time and the number of images of each message. The text stays in the panel's memory, and turning the section off drops it. It is shown on the screen, and the start of each message, up to 100 characters, is also given to screen readers. It goes to the clipboard only when you click Copy. The mod never puts it in a program's arguments, a log, a file or the network.
+
+It sends nothing anywhere. On Windows, if an agent works in a folder of another computer, the panel opens that folder to find its branch, as the agent itself does. [Windows' own log](#on-windows) notes each read, and whether Your messages is on, without private details.
 
 What the plugin saves: one file, `~/.claude/plugins/data/bc-plan-limits-bc-herdr-subagents/plan-limits.json`, with a format version, the time of the reading, and for the 5-hour and weekly windows the percentage used and the reset time. It makes no network requests and doesn't slow Claude Code down. It stores no account, email, folder or session name.
 
-The panel shows task names, branch names and plan usage. Keep that in mind when you share your screen.
+The panel shows task names, branch names and plan usage, and with Your messages on, what you typed. Keep that in mind when you share your screen.
 
 Herdr mods are not sandboxed. On macOS, this one runs `sh` with macOS's own tools, such as `ps`, `stat`, `grep`, `awk`, `tail` and `tr`, only to read. On Windows it runs PowerShell with [one file](mods/subagents/reader.ps1), also only to read.
 

@@ -1,12 +1,12 @@
 # Subagents
 
-A panel beside the terminal that shows the subagents of the Claude Code session in the current tab: which ones are running, who called whom, and what each one is doing. Every agent has a box with its task, status, model, effort, context and git branch, and a line from its caller. Below are how much of the plan's 5-hour and weekly limits is used, and the output tokens of each model, split by agent. It is for macOS and Windows, and for Claude Code only.
+A panel beside the terminal that shows the subagents of the Claude Code session in the current tab: which ones are running, who called whom, and what each one is doing. Every agent has a box with its task, status, model, effort, context and git branch, and a line from its caller. Below are how much of the plan's 5-hour and weekly limits is used, and the output tokens of each model, split by agent. A fourth section, off by default, lists what the person typed in that session. It is for macOS and Windows, and for Claude Code only.
 
 ![Subagents](preview.png)
 
 ## What you see
 
-The panel fills its pane: theme `surface` background, `foreground` text at 13px. Three sections go from top to bottom, with a 1px `border` line between them. Each starts with a 36px heading: the name on the left, a 12px `muted` note on the right. All colors are the names in Herdr's `theme()`, so the panel follows light and dark themes.
+The panel fills its pane: theme `surface` background, `foreground` text at 13px. Up to four sections go from top to bottom, with a 1px `border` line between them. The last one, Your messages, is off by default. Each starts with a 36px heading: the name on the left, a 12px `muted` note on the right. All colors are the names in Herdr's `theme()`, so the panel follows light and dark themes.
 
 **Agents.** The note counts the subagents, such as "3 working, 2 done", or says "No subagents yet".
 
@@ -29,6 +29,13 @@ The panel fills its pane: theme `surface` background, `foreground` text at 13px.
 **Model usage.** The note is "Output tokens, split by agent". There is one 18px bar per model in the model's color, the one with the most output first, with its total on the right. The longest bar fills the track. Each bar has a part per agent, 2px apart. Parts narrower than 5px are joined at the end. Without data it says "No tokens yet", or "No tokens to show" without a session.
 
 Names in both bar sections take 30% of the width, from 92 to 140px.
+
+**Your messages.** What the person typed in the session, newest first: messages, slash commands and `!` commands, without their output. The heading has no note, and a "Show all 31" button when there are more than 5.
+
+- **A row** has the start of the text on up to 2 lines of 18px, cut without "…", with line breaks as spaces. On the right, at 12px in `muted`, is its time: "14:05" today, "Dec 5, 14:05" before. Below that, "Image" or "3 images" if it has any. Commands are in the terminal's font at 12px.
+- **An open row** has a `chrome` background and the whole text. Below are its time and a Copy button, which says "Copied" for 2 seconds.
+- **A text over 10,000 bytes** says "Too long to show here" in `muted`, and an image without text says "Image". Neither can be clicked.
+- **Characters that could mislead,** such as direction controls, show as "�". Copy gives the exact text.
 
 ## How it behaves
 
@@ -53,15 +60,17 @@ The main session is "Working", with its current tool, while Claude Code says it 
 
 - A box: shows its details, with a 3px halo in `accent` at 35%. The main session is selected at first.
 - A done box: shows that caller's hidden agents. "Fold done", in the Agents heading, then folds all of them again.
+- A message: shows its whole text, and another click closes it. Several can be open, and an open one stays listed when newer ones arrive.
+- "Show all 31": lists every message. With 200, the most it keeps, it says "Show last 200". "Show last 5" goes back, and closes the open ones.
 - The sliders button, always at the top right: opens or closes the settings.
 
-**Settings.** A `chrome` list headed "Sections", "Shown from top to bottom". Each section has an up arrow, a down arrow and a switch. An arrow that can't move is dimmed and does nothing. "Reset to default" turns all three on, in the order Agents, Plan limits, Model usage. Changes apply at once in every open panel, and Herdr remembers them. With all three off, the panel says "All sections are off. Turn one on in settings."
+**Settings.** A `chrome` list headed "Sections", "Shown from top to bottom". Each section has an up arrow, a down arrow and a switch. An arrow that can't move is dimmed and does nothing. "Reset to default" puts them in the order Agents, Plan limits, Model usage, Your messages, with the first three on and the last one off. Changes apply at once in every open panel, and Herdr remembers them. With all four off, the panel says "All sections are off. Turn one on in settings."
 
 **Hovers.** Buttons get a `hover` background and icon buttons a tooltip. The text of a done box goes from `muted` to `foreground`. A part of a usage bar says whose it is: "Go: 17.4k", or "4 more: 1.2k" for the joined ones.
 
-**Scrolling.** The chart scrolls on its own and the rest stays in place. If that would leave it less than 200px, the whole panel scrolls, and it goes back at 240px. For a chart shorter than that, its own height is enough.
+**Scrolling.** The chart scrolls on its own and the rest stays in place. If that would leave it less than 200px, the whole panel scrolls, and it goes back at 240px. For a chart shorter than that, its own height is enough. While Your messages is on, the whole panel always scrolls.
 
-**Without a session to show,** the Agents section says one of these, and the other sections and settings still work:
+**Without a session to show,** the Agents section says one of these, and Plan limits, Model usage and the settings still work:
 
 - "Loading…", also while a session too big for one read is read in parts for the first time.
 - "No Claude Code session in this tab."
@@ -70,6 +79,8 @@ The main session is "Working", with its current tool, while Claude Code says it 
 - On Windows, when Herdr works inside WSL: "The subagents panel doesn't support WSL yet." Nothing is run then. Plan limits and settings work.
 - On a PC whose policy forbids script files: "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files."
 - When Windows marked `reader.ps1` as downloaded: "Windows blocked one of this panel's files because it was downloaded. To allow only that file:", four numbered steps to unblock it, and the mod's folder with a Copy button.
+
+**Your messages** then says the same, or "Can't read your messages." when something can't be read. It also says that alone, with the other sections working, when only the messages can't be read. Before anything was typed it says "Nothing typed in this session yet." If several sessions may be the tab's and nothing tells them apart, it says "Can't tell which Claude Code session is this tab's." and shows none.
 
 **Plan limits states:**
 
@@ -147,7 +158,7 @@ One mod, no layout and no other mods. `mod.json` has `"place": "none"`, the pale
 | `tabs.js` | Finds the panel's tab and its Claude, and lists the commands that open or close the panel |
 | `session.js` | Remembers each terminal's data, selection and open done boxes |
 | `collect.js` | Runs the scripts, parses their rows, and reads only what changed |
-| `script.js` | The three shell scripts, as text: list the files, read transcripts, find a branch |
+| `script.js` | The four shell scripts, as text: list the files, read transcripts, find a branch, pick what was typed |
 | `reader-mac.js` | Runs those on macOS |
 | `reader-windows.js`, `reader.ps1` | The same on Windows: one PowerShell 5.1 script, and what runs it |
 | `watch.js` | Decides when to read on Windows, where each read starts PowerShell |
@@ -158,19 +169,20 @@ One mod, no layout and no other mods. `mod.json` has `"place": "none"`, the pale
 | `chart.js` | Draws boxes, lines and details |
 | `limits.js`, `plan.js` | Decide what Plan limits says, and draw it |
 | `bars.js`, `usage.js` | Measure the usage bars, and draw them |
+| `prompts.js`, `history.js` | Decide when to read your messages and what each row says, and draw them |
 | `sections.js`, `settings.js` | The sections' order and switches, and their list |
 | `head.js` | Section headings and small buttons |
 | `branch.svg`, `warning.svg`, `settings.svg`, `up.svg`, `down.svg` | The icons: 10 by 12, 12, 14, 12 and 12px, drawn in `currentColor` |
 
 - **From `herdr`:** `appHome`, `checking`, `closeOverlay`, `exec`, `focused`, `home`, `panes`, `props`, `readTextFile`, `run`, `settings`, `shared`, `setShared`, `terminals`, `theme`, `watchFolder`, `window`.
 - **Commands:** `pane.split {direction: "right", pane, mod: "subagents", props: {tab}}`, `pane.close {pane}`, `pane.focus {pane}`.
-- **Shared state:** `subagents.sections`, a list of `{id, on}` with the ids `agents`, `limits` and `usage`. Unknown ids are ignored, and missing ones go last, on.
+- **Shared state:** `subagents.sections`, a list of `{id, on}` with the ids `agents`, `limits`, `usage` and `messages`. Unknown ids are ignored, and missing ones go last, on, except `messages`, which is off.
 - **Drawing:** `PathBuilder` and `window.paint_path` for the lines, `.loop("opacity", …)` for the dot, `cx.write_to_clipboard` for Copy.
-- **Programs on macOS:** `/bin/sh -c <script>` through `exec`, with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. The scripts use `ps`, `tr`, `grep`, `awk`, `stat` and `tail`.
+- **Programs on macOS:** `/bin/sh -c <script>` through `exec`, with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. The scripts use `ps`, `tr`, `grep`, `awk`, `stat`, `tail`, `date` and `cut`.
 - **Programs on Windows:** only `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, which runs `reader.ps1` with `-ExecutionPolicy RemoteSigned`. Before the first time, and after a failed one, it runs a single command that asks whether scripts are allowed.
 - Git is never run.
 
-**Timing.** A 500ms timer looks for the tab's Claude. Every 2 seconds it reads the session and the limits file. On Windows it reads the session only when one of its files changed or a branch is due, and otherwise once a minute. After each run it rests twice what the run took, and at least 5 seconds. That is 1 second instead of 5 when the panel is shown again or another Claude comes in front, for a load in parts, after the first two failures in a row, when no Claude was found, and, at most once every 30 seconds, when the process in front or Claude's file in `sessions` changes. It does none of this while the window is hidden or another tab is in front.
+**Timing.** A 500ms timer looks for the tab's Claude. Every 2 seconds it reads the session and the limits file. On Windows it reads the session only when one of its files changed or a branch is due, and otherwise once a minute. After each run it rests twice what the run took, and at least 5 seconds. That is 1 second instead of 5 when the panel is shown again or another Claude comes in front, for a load in parts, after the first two failures in a row, when no Claude was found, and, at most once every 30 seconds, when the process in front or Claude's file in `sessions` changes. It does none of this while the window is hidden or another tab is in front. While Your messages is on, they are read when the main transcript changes: on macOS in a run of their own, on Windows in the same run as the rest.
 
 **The optional plugin** is not part of the gallery copy, and nothing else needs it. It is a Claude Code plugin, `bc-plan-limits`, in the same repo, for Claude Code 2.1.333 or newer. The person installs it in a terminal:
 
@@ -192,15 +204,18 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 - **It runs programs:** `/bin/sh` with the macOS tools listed above, only to read. On Windows, PowerShell 5.1 with `reader.ps1`, allowed for that run only. It changes no policy, and if the person or their company chose to forbid scripts, it doesn't run.
 - **On Windows, each read adds to Windows' own PowerShell log.**
-  - What the panel puts in it, on GitHub's Windows: about 12 KB for each start of PowerShell, with its command line. The panel's part of that has only numbers: process numbers, times and sizes. No folders, names or IDs.
+  - What the panel puts in it, on GitHub's Windows: about 12 KB for each start of PowerShell, with its command line. The panel's part of that has only numbers: process numbers, times and sizes. No folders, names or IDs. While Your messages is on, there is also the switch `-Prompts`, which says only that.
   - That log keeps 15 MB unless someone changed it, and drops the oldest entries when it's full. While Claude works without a pause, the panel starts PowerShell about every 6 seconds. At that rate, the log is expected to fill in about 2 hours of constant work, which pushes out older entries, also those of other programs. That matters to someone who uses them, such as a company.
   - Some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and its path, which usually has the user's name. That is how Windows describes it, and hasn't been tried here.
 - **On Windows, the plan limits plugin needs Git,** as Claude Code clones this repo to install it. Without it, the install command stops with "Failed to clone marketplace repository: Command 'git' not found". If the person agrees, install it with `winget install --id Git.Git -e --source winget` and go on in a new PowerShell window. The panel itself doesn't need it.
 - **It reads files outside its folder:** Claude Code's session list, transcripts, agent metadata and the plugin's file, all in `~/.claude`. To find branches, it also reads `.git` and `HEAD` in the working folders of the main session and of active agents, or in a folder above them. If `.git` is a file, it follows the folder that file names.
-- **On macOS it looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell. On Windows it uses the process numbers that Herdr gives and, if those aren't enough, the number, parent and start time of every process. It never looks at their environment or command lines.
+- **On macOS it looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell. If several match, it also looks at the number and parent of every process. On Windows it uses the process numbers that Herdr gives and, if those aren't enough, the number, parent and start time of every process. It never looks at their environment or command lines.
 - **It writes nothing in any of those places and makes no network requests,** with one exception on Windows: if an agent works in a folder of another computer, the panel opens that folder to find its branch, as the agent itself does. Herdr keeps the section settings in its own shared state.
 - **macOS may ask once for each protected folder,** such as Documents, Desktop or Downloads. If the person refuses, only the branch is missing.
 - The panel shows task names, branch names and plan usage, which matters when sharing a screen.
+- **Your messages shows what the person typed as plain text, also passwords and keys.** It is off by default: leave it off unless they ask for it.
+  - Only while it is on, that text leaves the script. It stays in the panel's memory and is shown on screen. The first 100 characters of each message are also given to screen readers, and only a click on Copy puts one on the clipboard. It never goes into arguments, logs, files or the network.
+  - Sharing a screen or a screenshot shows it. Local programs can also capture Herdr's window with `herdr-app shot`.
 
 **What it assumes:**
 
@@ -210,18 +225,19 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 **How to read Claude Code's files:**
 
-- **Registry:** `~/.claude/sessions/<pid>.json` has `sessionId`, `startedAt` in milliseconds, `entrypoint` and `status` (`busy` while working). Match the process to the pane by `HC_TERMINAL_ID` in its environment, never by folder. `ps` prints the arguments first, and they can mention any terminal, so take them out. On Windows, take the process in front from `terminals()`, and if it isn't a Claude, go up from each Claude through its parents to the terminal's own process. Keep the entries with `entrypoint` `cli`, and use the oldest: `claude -p` in the same terminal has the same ID. After `/clear`, former sessions are nested in the same file, so read only the top level.
+- **Registry:** `~/.claude/sessions/<pid>.json` has `sessionId`, `startedAt` in milliseconds, `entrypoint` and `status` (`busy` while working). Match the process to the pane by `HC_TERMINAL_ID` in its environment, never by folder. `ps` prints the arguments first, and they can mention any terminal, so take them out. What a tab starts inherits that ID, so if several match, take the one in front, or else those that descend from the terminal's own process. On Windows, take the process in front from `terminals()`, and if it isn't a Claude, go up from each Claude through its parents to the terminal's own process. Keep the entries with `entrypoint` `cli`, and use the oldest: `claude -p` in the same terminal has the same ID. If several sessions are still left, show no messages, as they may be another's. After `/clear`, former sessions are nested in the same file, so read only the top level.
 - **Transcripts:** `~/.claude/projects/*/<sessionId>.jsonl`, and `<sessionId>/subagents/agent-<id>.jsonl` beside it. They have one JSON object per line, and the last may be half written. After `/clear`, a running agent's transcript stays in the former session's folder until it ends.
 - **Agent metadata:** `agent-<id>.meta.json`, next to the agent's transcript, has `agentType`, `description`, `model`, `parentAgentId`, `finished`, `stoppedByUser` and `worktreeBranch`. When an agent ends without changing its worktree, Claude Code removes it and writes the file anew, with `worktreeCleanlyRemoved` instead of `worktreeBranch`. Remember the name while the panel is open. An agent whose caller is missing goes under the main session.
 - **Tokens:** one message takes several lines with the same `message.id`, so a plain sum is too high. Keep the last `message.usage` of each ID, then add them up by `message.model`.
 - **The last reply:** model, effort and context all come from the last `assistant` line with usage. Ignore the model `<synthetic>`. Effort is the line's own `effort`. Context is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` + `output_tokens`.
 - **Compaction:** a `system` line with `subtype` `compact_boundary` clears the context until the next reply.
 - **Current tool:** the last `tool_use` in `message.content`, until another message has none. Show a file name only for Read, Edit, Write and NotebookEdit. Bash never shows its command.
+- **What was typed:** only in the main transcript. `user` lines with `origin.kind` `human`, and attachments of type `queued_command` with the same mark, for messages sent while Claude works. Commands have no mark: slash commands start with `<command-name>` or `<command-message>`, and `!` commands with `<bash-input>`. Leave out a message that is wholly an `<hc from=…>` note, which Herdr's `hc` types for other terminals and agents.
 - **Branch:** take the last `cwd` in the transcript, go up to the first `.git`, and read `HEAD`. Don't use the transcript's `gitBranch`: it is the branch of the folder where the session started. Don't run `git`: without Apple's developer tools it opens an install dialog.
 
 **What a fresh build would get wrong:**
 
-- Filter in the shell. Transcripts can add up to hundreds of MB, and only token counts, times, effort, model and tool names, and that file name may leave the script. Working folders never do. Parse the JSON structure: text in a message can imitate a token count.
+- Filter in the shell. Transcripts can add up to hundreds of MB, and only token counts, times, effort, model and tool names, and that file name may leave the script, plus what was typed while Your messages is on. Working folders never do, except on macOS in the name of the project's folder, which stays in the panel's memory. Parse the JSON structure: text in a message can imitate a token count.
 - The `awk` of macOS gets slower with the square of a line's length when it replaces, joins or takes single characters. Lines can have megabytes, so take pieces of 1,000 characters.
 - Project folders start with `-`, so keep `./` before their paths. Validate IDs, and pass them as arguments.
 - If the files can't be understood, say so instead of showing zeros. A failed run keeps the last good result, and the message appears on the third in a row. A run that had no time for everything isn't a failure as long as it read something new: on Windows always, and on macOS during the first load of a session.
@@ -240,6 +256,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - A finished agent keeps the last branch seen. Reopening the panel forgets it, except for the branch name of a worktree that is still there. If it was removed, the box says only "worktree".
 - Branch names are cut at 200 characters.
 - Plan limits change only after a reply, so they can look frozen in a long turn. With two accounts, the latest reply wins.
+- Your messages keeps the latest 200, of up to 10,000 bytes each. A lone Claude started in tmux or an editor from the tab counts as the tab's. With `notes = false` in `hc`'s settings, what other agents send through `hc` can't be told apart and is listed too.
 
 ## Done when
 
@@ -250,6 +267,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - Clicking a box puts the halo on it and changes the details. Clicking a done box shows the agents in it, and "Fold done" hides them again.
 - With three agents showing, making the panel narrower goes from side by side to rows of 2 below 668px, and to the tree below 448px. No boxes overlap.
 - Moving or switching off a section changes every open panel at once. It stays that way after closing and opening the panel.
+- On a new install, Your messages is off. Once it's on, it lists the latest 5 things typed in the tab's session. A click opens one, and Copy puts its exact text on the clipboard.
 - Without the plugin's file, Plan limits shows the install command, and Copy puts that command on the clipboard. The other sections work.
 - With the example file above and times that fit today, Plan limits shows "62% used" and "38% remaining". With 94 instead of 62, the bar changes color and it says "Nearly used up, 6% remaining".
 - The total of each model matches a count of the output tokens in the session's transcripts that takes each message ID once.
