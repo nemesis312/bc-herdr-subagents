@@ -16,7 +16,7 @@ The [v1 plan](docs/plan-v1.md#files) and the [v2 plan](docs/plan-v2.md#files) li
 
 ## Before you open a pull request
 
-Run `npm test`. CI can't run Herdr, so it only runs the tests, on Linux and on Windows, and a syntax check. Each system runs the tests of its own reader, and skips those of the other: the real `reader.ps1` only runs on Windows, with PowerShell 5.1. A few tests run only in CI, as they change the PC for a moment. If your change affects what the mod does in the app, also run `herdr-app check mods/subagents` and try it in Herdr.
+Run `npm test`. CI can't run Herdr, so it only runs the tests, on Linux and on Windows, and a syntax check. Each system runs the tests of its own reader, and skips those of the other: the real `reader.ps1` only runs on Windows, with PowerShell 5.1. A few tests run only on GitHub, as they change the PC for a moment. If your change affects what the mod does in the app, also run `herdr-app check mods/subagents` and try it in Herdr.
 
 `npm test` runs only the mod's tests (`test/*.test.js`), not the plugin's. If you change the Claude Code plugin, also run `claude plugin test claude-plugin` and `claude plugin validate claude-plugin`. They need Claude Code on your machine, so CI doesn't run them.
 

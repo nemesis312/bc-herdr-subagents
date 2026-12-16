@@ -1,5 +1,5 @@
 // Whether the reader runs with each of Windows' script policies, and what it says when it can't. This changes the
-// settings of the whole PC, so it is only for CI, and runs on its own: the other tests would fail meanwhile.
+// settings of the whole PC, so it is only for GitHub, and runs on its own: the other tests would fail meanwhile.
 //   node --test test/windows/policies.js
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -11,7 +11,7 @@ import { POWERSHELL } from "../../mods/subagents/reader-windows.js";
 import { home, register, write } from "../made-up.js";
 import * as system from "../system-windows.js";
 
-assert.ok(process.env.CI, "this is only for CI");
+assert.equal(process.env.GITHUB_ACTIONS, "true", "this is only for GitHub's machines");
 system.startClaudes();
 
 const quiet = { stdio: "ignore" };

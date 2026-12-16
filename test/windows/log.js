@@ -15,7 +15,7 @@ const { pid, children: [claude], stop } = await startTerminal(1);
 
 // On GitHub's machines, which have no Claude Code, the files go where Claude Code's do. So the script gets the arguments it
 // has for a person, and has to find that folder itself. Anywhere else they go in a temporary folder, one more argument.
-const USUAL = Boolean(process.env.CI) && !existsSync(join(homedir(), ".claude"));
+const USUAL = process.env.GITHUB_ACTIONS === "true" && !existsSync(join(homedir(), ".claude"));
 
 /** The bytes in use in a log's file, which itself grows 1 MB at a time. It has a header and parts of 64 KB, and each part
  *  says where its free space starts. An entry is never split, so a long one can leave most of a part empty. */
