@@ -116,7 +116,7 @@ Checked by tests on both systems, with the installer in a temporary folder and a
 ### 6. Automated tests, review and documentation [3]
 
 - [x] GitHub runs the tests on Windows too, with PowerShell 5.1 and Windows' default script setting. Done in task 3.
-- [ ] Code review and security review, with their findings fixed.
+- [x] Code review and security review, with their findings fixed.
 - [x] README and RECIPE: supported systems, shortcut, what runs on Windows, and that WSL isn't supported yet.
 
 The README says that nothing on Windows has been checked on a real PC yet. That changes after task 7. Until then, its steps for Windows have run only in GitHub's tests, with a local file as the download, and nobody has followed the one that adds the shortcut by hand.
