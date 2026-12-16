@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import module from "node:module";
 import { before, beforeEach, describe, mock, test } from "node:test";
 import { FILE, INSTALL } from "../mods/subagents/limits.js";
+import { WHY } from "../mods/subagents/reader-windows.js";
 
 const HERDR = ["gpui-kit", "gpui-base", "herdr"];
 module.registerHooks?.({ resolve: (name, context, next) => (HERDR.includes(name) ? { url: import.meta.url, shortCircuit: true } : next(name, context)) });
@@ -30,13 +31,18 @@ export const PathBuilder = { stroke: div };
 globalThis.window = { paint_path: div };
 
 // herdr
-let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, wsl, runs, watches;
+let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, wsl, runs, watches, check;
 const open = new Set(); // The panels on screen.
 const redrawAll = () => { for (const panel of open) panel.dirty = true; };
 export const checking = () => false, closeOverlay = () => {}, run = () => {}, home = () => "/home/me", props = () => ({ tab: "s1" });
 const onWindows = (what) => assert.ok(system === "windows" && !wsl, `${what} is only for Windows without WSL`);
 /** Nothing runs here unless a test says what it gives. */
-export const exec = (command, args) => { onWindows("a run"); return new Promise((done) => runs.push({ command, args, done })); };
+export const exec = (command, args, options) => {
+  onWindows("a run");
+  // Before the first run, the reader asks whether scripts are allowed.
+  if (args.at(-1) === WHY && !runs.length) return Promise.resolve({ code: 0, stdout: `${check}\r\n`, stderr: "" });
+  return new Promise((done) => runs.push({ command, args, options, done }));
+};
 export const terminals = () => { onWindows("terminals()"); return [{ address: "t1", pid: 10, foreground: { pid: 12 } }]; };
 export const appHome = () => "C:\\Users\\me\\.config\\herdr-app";
 export const watchFolder = (path) => {
@@ -149,7 +155,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
   });
   beforeEach(() => {
     [saved, zoom, claude, now, limitsFile, reads, visible, tabInFront] = [{}, 1, true, START, null, [], true, "s1"];
-    [system, wsl, runs, watches] = ["macos", undefined, [], new Set()];
+    [system, wsl, runs, watches, check] = ["macos", undefined, [], new Set(), "failed"];
     open.clear();
   });
 
@@ -427,9 +433,10 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
 
   test("Windows: it runs the mod's script for this terminal, and watches Claude Code's two folders", async () => {
     const one = await onWindows();
-    const [{ command, args }] = runs;
+    const [{ command, args, options }] = runs;
     assert.match(command, /powershell\.exe$/);
-    assert.deepEqual(args.slice(args.indexOf("-File"), -2), ["-File", "C:\\Users\\me\\.config\\herdr-app/mods/subagents/reader.ps1", "-UserHome", "/home/me", "-Foreground", "12", "-Terminal", "10"]);
+    assert.deepEqual(args.slice(args.indexOf("-File"), -2), ["-File", ".\\reader.ps1", "-Foreground", "12", "-Terminal", "10"]);
+    assert.equal(options.cwd, "C:\\Users\\me\\.config\\herdr-app/mods/subagents");
     assert.deepEqual([...watches].map(({ path }) => path), ["/home/me/.claude/sessions", "/home/me/.claude/projects"]);
     answer(OUTPUT);
     await one.pass(500);
@@ -474,6 +481,11 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
       await one.pass(500);
       assert.deepEqual([runs.length, one.view.view.agents.problem], [2, problem]);
       await one.pass(3000);
+      if (problem !== "failed") { // It asks again before it starts the script.
+        assert.equal(runs.at(-1).args.at(-1), WHY);
+        answer("failed\r\n");
+        await one.pass(500);
+      }
       answer(OUTPUT);
       await one.pass(2000);
       assert.equal(one.view.session.problem, null);

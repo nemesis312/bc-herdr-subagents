@@ -1,7 +1,7 @@
 // Reads Claude Code's files on Windows, with one run of reader.ps1 per refresh. What a reader must do is in
 // docs/reader.md. Everything from Herdr comes in as an argument, so Node can test this without it.
 import { Branches, branchName } from "./branches.js";
-import { parseList, parseRead, pickSession, staleFiles } from "./collect.js";
+import { BIG, parseList, parseRead, pickSession, staleFiles } from "./collect.js";
 
 // The full path, so a program with the same name in another folder can't take its place.
 export const POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
@@ -11,19 +11,24 @@ const OPTIONS = ["-NoLogo", "-NoProfile", "-NonInteractive"], ALLOW = ["-Executi
 const LONGEST = 32000;
 const SAVE_MS = 1000; // What the script leaves free of its time: to start, and to print what it read.
 const FRESH_MS = 2000; // Times are in whole seconds, so a file this new can change again without a new stamp.
+const MARGIN = 2; // In seconds. A file can change while the run that lists it is still going on.
+const MOST_DUE = 100; // Branches to ask about in one run. The script looks up fewer.
 const AGAIN_MS = 30000;
 // A folder on the network has a run of its own, which includes starting PowerShell.
 const APART = { again: AGAIN_MS, limit: 5000, atOnce: 4 };
-const NO_CLAUDE_FOLDER = 3, REFUSED = 4, APART_CODE = 6;
+const NO_CLAUDE_FOLDER = 3, REFUSED = 4, UNKNOWN = 5, APART_CODE = 6, CHOSEN = 5;
 
-// Why the script didn't run, without looking at error messages, as those are translated. Commands are allowed where
-// script files aren't. It says only one of three words, and takes no values: it runs in the mod's folder.
+// Whether the script may run, or why it didn't, without looking at error messages, as those are translated. Commands are
+// allowed where script files aren't. It says only one of three words, and takes no values: it runs in the mod's folder.
+// RemoteSigned would count more than what the person chose for themselves or this PC, so that is respected here.
 export const WHY = [
   "$env:PSModulePath = $PSHOME + '\\Modules'", // PowerShell 7 leaves its own there, which 5.1 can't load.
-  "$policy = 'Undefined'",
-  "foreach ($scope in 'MachinePolicy', 'UserPolicy') { if ($policy -eq 'Undefined') { $policy = [string](Get-ExecutionPolicy -Scope $scope) } }",
+  "$company = $policy = 'Undefined'",
+  "foreach ($scope in 'MachinePolicy', 'UserPolicy') { if ($company -eq 'Undefined') { $company = [string](Get-ExecutionPolicy -Scope $scope) } }",
+  "foreach ($scope in 'CurrentUser', 'LocalMachine') { if ($policy -eq 'Undefined') { $policy = [string](Get-ExecutionPolicy -Scope $scope) } }",
+  "if ($company -ne 'Undefined') { $policy = $company }",
   "$marked = @(Get-Content -LiteralPath .\\reader.ps1 -Stream Zone.Identifier -ErrorAction SilentlyContinue) -match '^ZoneId=[34]'",
-  "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage' -or $policy -in 'Restricted', 'AllSigned', 'Default') { 'forbidden' } elseif ($marked -and $policy -ne 'Bypass') { 'marked' } else { 'failed' }",
+  "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage' -or $policy -in 'Restricted', 'AllSigned', 'Default') { 'forbidden' } elseif ($marked -and $company -ne 'Bypass') { 'marked' } else { 'failed' }",
 ].join("; ");
 
 /** The branches of each agent. The script looks them up while it reads the rest, except in folders that may not answer. */
@@ -55,7 +60,7 @@ class WindowsBranches {
       if (answer.code === 0) entry.name = branchName(answer.name);
       else if (answer.code === REFUSED) entry.name = null;
       if (entry.apart && (answer.code === 0 || answer.code === REFUSED)) this.apart.forget(id);
-      if (answer.code !== 5) entry.apart = answer.code === APART_CODE; // 5 is not known yet.
+      if (answer.code !== UNKNOWN) entry.apart = answer.code === APART_CODE;
     }
     this.found = new Map();
     this.apart.follow(live.filter(([id]) => this.all.get(id).apart));
@@ -78,37 +83,44 @@ export function parseBranches(stdout) {
   return new Map(rows.map(([, path, code, name]) => [path, { code: Number(code), name }]));
 }
 
-/** What the script gets about files already read, as reader.ps1 describes. If they don't all fit in `room`, those left
- *  out are read again, which takes longer but is never wrong: the smallest ones, after those whose branch is due. */
-export function describe({ known, metas, due, room }) {
-  const items = new Map(), wanted = new Set(due);
-  const item = (path, end) => {
-    const name = path.slice(0, -end.length);
-    if (!items.has(name)) items.set(name, { transcript: "", meta: "", size: 0, asked: false });
-    return items.get(name);
-  };
-  for (const path of due) item(path, ".jsonl").asked = true;
-  for (const [path, { stamp, size, recent }] of known) Object.assign(item(path, ".jsonl"), { transcript: stamp + (recent ? "r" : ""), size });
-  for (const [path, { stamp, fields }] of metas) item(path, ".meta.json").meta = stamp + (fields.finished ? "f" : "");
-
-  const folders = new Map();
-  for (const [name, { transcript, meta, asked }] of [...items].sort(([, a], [, b]) => b.asked - a.asked || b.size - a.size)) {
-    const folder = name.slice(0, name.lastIndexOf("/") + 1);
-    const text = `${asked ? "+" : ""}${name.slice(folder.length).replace(/^agent-/, "")}*${transcript}*${meta}`;
-    const length = text.length + 1 + (folders.has(folder) ? 0 : folder.length + 1);
-    if (length > room) continue;
-    room -= length;
-    if (!folders.has(folder)) folders.set(folder, []);
-    folders.get(folder).push(text);
+/** What the script gets about the files of the last run, as reader.ps1 describes. Windows logs it, several times for each
+ *  start, so it's short and has no paths or IDs. `listed` has those files by path, `read` the stamp of each one that was
+ *  read, `waiting` the big ones read a moment ago, and `due` the paths of those whose branch is due. `started` is when
+ *  that run did. If they don't all fit in `room`, those left out are read again, which takes longer but is never wrong. */
+export function describe({ listed, main, read, waiting, due, started, room }) {
+  if (!main) return [];
+  const seconds = ({ ms }) => ms / 1000;
+  // What changes later can't have an older time than the newest one seen, or than that run. Those near it are told apart.
+  const since = Math.max(0, Math.floor(Math.min(started, Math.max(...[...listed.values()].map(({ ms }) => ms))) / 1000) - MARGIN);
+  const unread = [], later = [];
+  for (const [path, file] of listed) {
+    if (read.get(path) !== file.stamp) { if (seconds(file) < since) unread.push(file); } else if (seconds(file) >= since) later.push(file);
   }
-  return [...folders].map(([folder, texts]) => [folder, ...texts].join("|")).join("|");
+  const args = ["-Main", main.inode, "-Since", `${since}`];
+  room -= args.join(" ").length;
+  const add = (name, items) => {
+    const fits = [];
+    room -= name.length + 4;
+    for (const item of new Set(items)) if ((room -= item.length + 1) >= 0) fits.push(item); else break;
+    if (fits.length) args.push(name, fits.join(","));
+    return fits.length === new Set(items).size;
+  };
+  // Without these, the script would think that it doesn't have to read them.
+  if (!add("-Again", unread.map(({ inode }) => inode))) return [];
+  add("-Ask", due.slice(0, MOST_DUE).map((path) => listed.get(path)?.inode).filter(Boolean));
+  add("-Wait", waiting.map(({ inode, size }) => `${inode}:${size}`));
+  add("-Same", later.sort((a, b) => b.size - a.size).map(({ stamp }) => stamp));
+  return args;
 }
 
 export class WindowsReader {
   /** `script` is the full path of reader.ps1. `pids(terminal)` gives that terminal's processes, as Herdr has them:
    *  `foreground`, the one in front, and `own`, the one it started. One that isn't known may be missing. */
-  constructor({ exec, home, script, pids, now = Date.now, powershell = POWERSHELL }) {
-    Object.assign(this, { exec, home, script, pids, now, powershell });
+  constructor({ exec, script, pids, now = Date.now, powershell = POWERSHELL }) {
+    Object.assign(this, { exec, pids, now, powershell });
+    this.folder = script.replace(/[\\/][^\\/]*$/, "");
+    this.allowed = false; // Nobody has asked yet whether the person lets script files run.
+    this.last = { listed: new Map(), main: null, started: 0 }; // What the last run listed.
     this.metas = new Map(); // path -> { stamp, fields } of each meta.json, so the script reads only those that change
     /** Why the last run couldn't read anything: null if it could, "forbidden" if this PC doesn't allow scripts, "marked"
      *  if Windows marked the file as downloaded, and "failed" for anything else. */
@@ -116,37 +128,58 @@ export class WindowsReader {
     this.branches = new WindowsBranches({ now, ask: (path, { timeout }) => this.lookUp(path, timeout) });
   }
 
+  /** Windows logs the arguments, so they must never have anything private, such as the folder of the script. */
   run(args, timeout) {
-    return this.exec(this.powershell, [...OPTIONS, ...ALLOW, "-File", this.script, "-UserHome", this.home, ...args], { timeout });
+    return this.exec(this.powershell, [...OPTIONS, ...ALLOW, "-File", ".\\reader.ps1", ...args], { timeout, cwd: this.folder });
+  }
+
+  processes(terminal) {
+    const { foreground, own } = this.pids(terminal) ?? {}, pid = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
+    return pid(foreground) || pid(own) ? ["-Foreground", `${pid(foreground)}`, "-Terminal", `${pid(own)}`] : null;
   }
 
   /** One branch, in a run of its own: what `Branches` expects. */
   async lookUp(path, timeout) {
-    const { code, stdout } = await this.run(["-Branch", path], timeout);
-    const answer = parseBranches(stdout).get(path);
-    return code === 0 && answer ? { code: answer.code, stdout: answer.name } : { code: 1, stdout: "" };
+    const file = this.last.listed.get(path), processes = this.processes(this.terminal);
+    if (!file || !processes) return { code: UNKNOWN, stdout: "" };
+    const { code, stdout } = await this.run([...processes, "-Branch", file.inode], timeout);
+    if (code !== 0) return { code: 1, stdout: "" };
+    const answer = parseBranches(stdout).get(path); // Without one, the transcript is being moved.
+    return answer ? { code: answer.code, stdout: answer.name } : { code: UNKNOWN, stdout: "" };
   }
 
   async why(timeout) {
     try {
-      const cwd = this.script.replace(/[\\/][^\\/]*$/, "");
-      const { stdout } = await this.exec(this.powershell, [...OPTIONS, "-Command", WHY], { timeout, cwd });
+      const { stdout } = await this.exec(this.powershell, [...OPTIONS, "-Command", WHY], { timeout, cwd: this.folder });
       return /^(forbidden|marked)\s*$/.exec(stdout)?.[1] ?? "failed";
     } catch { return "failed"; }
   }
 
   async refresh(terminal, { known, timeLeft }) {
-    const { foreground, own } = this.pids(terminal) ?? {}, pid = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
-    if (!pid(foreground) && !pid(own)) return { session: undefined };
-    const timeout = timeLeft();
-    const args = ["-Foreground", `${pid(foreground)}`, "-Terminal", `${pid(own)}`, "-Budget", `${Math.max(1, Math.round(timeout - SAVE_MS))}`];
-    const used = [this.powershell, ...OPTIONS, ...ALLOW, this.script, this.home, ...args].reduce((sum, arg) => sum + arg.length + 3, 100);
-    const text = describe({ known, metas: this.metas, due: this.branches.due(), room: LONGEST - used });
+    const processes = this.processes(terminal);
+    if (!processes) return { session: undefined };
+    this.terminal = terminal;
+    if (!this.allowed) {
+      const why = await this.why(timeLeft());
+      if (why !== "failed") {
+        this.problem = why;
+        throw new Error(`The script can't run: ${why}`);
+      }
+      this.allowed = true;
+    }
+    const timeout = timeLeft(), started = this.now();
+    const args = [...processes, "-Budget", `${Math.max(1, Math.round(timeout - SAVE_MS))}`];
+    const used = [this.powershell, ...OPTIONS, ...ALLOW, "-File", ".\\reader.ps1", ...args].reduce((sum, arg) => sum + arg.length + 3, 100);
+    const read = new Map([...known, ...this.metas].map(([path, { stamp }]) => [path, stamp]));
+    const idOf = (path) => /\/agent-([0-9a-f]+)\./.exec(path)?.[1], finished = new Set([...this.metas].filter(([, { fields }]) => fields.finished).map(([path]) => idOf(path)));
+    const waiting = [...known].filter(([path, { recent, size }]) => recent && size > BIG && !finished.has(idOf(path))).map(([, file]) => file);
+    const text = describe({ ...this.last, read, waiting, due: this.branches.due(), room: LONGEST - used });
     let result;
-    try { result = await this.run(text ? [...args, "-Known", text] : args, timeout); } catch (error) { this.problem = "failed"; throw error; }
+    try { result = await this.run([...args, ...text], timeout); } catch (error) { this.problem = "failed"; throw error; }
     const { code, stdout } = result;
     if (code !== 0) {
-      this.problem = code === NO_CLAUDE_FOLDER ? null : await this.why(timeLeft());
+      this.problem = code === NO_CLAUDE_FOLDER ? null : code === CHOSEN ? "forbidden" : await this.why(timeLeft());
+      this.allowed = this.problem === null || this.problem === "failed"; // Otherwise the next refresh asks first.
       throw new Error(`The script ended with ${code}`);
     }
     this.problem = null;
@@ -161,6 +194,7 @@ export class WindowsReader {
       if (file.fields && Math.abs(this.now() - file.ms) > FRESH_MS) metas.set(file.path, { stamp: file.stamp, fields: file.fields });
     }
     this.metas = metas;
+    this.last = { started, main: list.transcripts.get("main"), listed: new Map([...list.metas.values(), ...list.transcripts.values()].map((file) => [file.path, file])) };
     this.branches.found = parseBranches(stdout);
     const { files, failed } = parseRead(stdout), stale = new Set(staleFiles(list, known).map(({ path }) => path));
     return {

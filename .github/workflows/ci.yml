@@ -34,16 +34,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # Home PCs refuse script files though nobody chose a policy. GitHub's allow them, which would hide a problem. With
-      # the choice taken back, the variable does what Windows does at home, as it counts less than what a program asks for.
-      # PowerShell 7 has a setting of its own.
+      # Home PCs refuse script files, though nobody chose so. GitHub's have a choice that allows them, which would hide a
+      # problem. PowerShell 7 has a setting of its own.
       - name: Use Windows' default script policy
         shell: cmd
-        run: |
-          powershell -NoProfile -Command "Set-ExecutionPolicy Undefined -Scope LocalMachine -Force -ErrorAction SilentlyContinue; 'Without a choice: ' + (Get-ExecutionPolicy)"
-          set PSExecutionPolicyPreference=Restricted
-          echo PSExecutionPolicyPreference=Restricted>>%GITHUB_ENV%
-          powershell -NoProfile -Command "Get-ExecutionPolicy -List | Out-String; $PSVersionTable.PSVersion.ToString(); if ((Get-ExecutionPolicy) -ne 'Restricted' -or (Get-ExecutionPolicy -Scope LocalMachine) -ne 'Undefined') { exit 1 }"
+        run: powershell -NoProfile -Command "Set-ExecutionPolicy Undefined -Scope LocalMachine -Force -ErrorAction SilentlyContinue; Get-ExecutionPolicy -List | Out-String; $PSVersionTable.PSVersion.ToString(); if ((Get-ExecutionPolicy) -ne 'Restricted' -or (Get-ExecutionPolicy -Scope LocalMachine) -ne 'Undefined') { exit 1 }"
       - run: npm test
         shell: cmd
       - name: Test the reader with other script policies

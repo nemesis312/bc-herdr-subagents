@@ -5,8 +5,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, statSync, utimesSy
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Collector } from "../../mods/subagents/collect.js";
-import { WindowsReader } from "../../mods/subagents/reader-windows.js";
-import { SCRIPT, exec, startTerminal } from "../system-windows.js";
+import { Reader, exec, startTerminal } from "../system-windows.js";
 import { outputs } from "../made-up.js";
 
 const SESSION = "11111111-1111-4111-8111-111111111111", PROJECT = "C--work-demo", START = Date.parse("2026-01-01T00:00:00Z");
@@ -56,7 +55,7 @@ try {
     const { tokens, replies } = write(file, megabytes, longEvery), time = [];
     let now = 1e6;
     const runs = { first: [], changed: [], same: [], "behind a shell": [] };
-    const reader = (front) => new WindowsReader({ exec, home, script: SCRIPT, now: () => Date.now() + now, pids: () => ({ foreground: front, own: pid }) });
+    const reader = (front) => new Reader({ exec, home, now: () => Date.now() + now, pids: () => ({ foreground: front, own: pid }) });
     const timed = async (kind, collector) => {
       now += 60000; // So a transcript over 20 MB doesn't wait, and branches are due.
       const started = performance.now(), result = await collector.collect("t1");

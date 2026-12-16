@@ -2,10 +2,12 @@
 // real reader.ps1 run by the system's PowerShell 5.1. The exports are those of system-mac.js.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { linkSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { POWERSHELL, WHY, WindowsReader } from "../mods/subagents/reader-windows.js";
-import { SECRET, calls, home, lookups, outputs } from "./made-up.js";
+import { NEW, SECRET, START, calls, home, lookups, outputs } from "./made-up.js";
 
 export const SCRIPT = fileURLToPath(new URL("../mods/subagents/reader.ps1", import.meta.url));
 
@@ -47,18 +49,31 @@ export function startClaudes(ready = () => {}) {
 /** What Herdr says about a terminal, with Claude in front. */
 export const pids = (terminal) => ({ foreground: { t1c: claude, t2: other }[terminal]?.pid, own: terminals[terminal]?.pid });
 
+/** What the script calls a file or folder: the last 10 digits of its creation time, in tenths of a microsecond since the year 1. */
+export const markOf = (path) => `${(statSync(path, { bigint: true }).birthtimeNs / 100n + 621355968000000000n) % 10000000000n}`;
+/** Puts the names of the project folders back in the lines, where the script only says their marks. */
+function named(home, text) {
+  const projects = join(home, ".claude/projects");
+  let folders = [];
+  try { folders = readdirSync(projects); } catch { /* A test took them away. */ }
+  return folders.reduce((all, name) => all.replaceAll(`./${markOf(join(projects, name))}/`, `./${name}/`), text);
+}
+
+/** The script looks in the user's own folder unless it's told otherwise, which only tests do. */
+const inHome = (home, args) => (args.includes("-File") && !args.includes("-UserHome") ? [...args, "-UserHome", home] : args);
 export class Reader extends WindowsReader {
-  constructor(options) { super({ script: SCRIPT, pids, ...options }); }
+  constructor({ home, exec, ...options }) { super({ script: SCRIPT, pids, exec: (command, args, options) => exec(command, inHome(home, args), options), ...options }); }
 }
 
 /** Like Herdr's exec(), and remembers what ran. `env` is only for tests of this reader. */
-export function exec(command, args, { timeout, cwd, env = process.env }) {
+export function exec(command, given, { timeout, cwd, env = process.env }) {
+  const args = inHome(home, given);
   const result = new Promise((done) => execFile(command, args, { timeout, cwd, env, windowsHide: true, maxBuffer: 8 << 20 }, (error, stdout, stderr) => {
     // PowerShell's own errors have paths. The reader must drop them, and its script must never cause one.
     outputs.push(args.at(-1) === WHY ? stdout : stdout + stderr);
-    if (!args.includes("-Branch")) {
+    if (args.includes("-File") && !args.includes("-Branch")) {
       calls.push("list");
-      const read = stdout.split("\n").filter((line) => /^[TE]\t/.test(line)).map((line) => line.split("\t")[1]);
+      const read = named(home, stdout).split("\n").filter((line) => /^[TE]\t/.test(line)).map((line) => line.split("\t")[1]);
       if (read.length) calls.push(read);
     }
     done({ code: error ? error.code ?? 1 : 0, stdout, stderr });
@@ -77,7 +92,7 @@ export const run = (home, ...args) => new Promise((done) => execFile(POWERSHELL,
  *  is in front, so the script looks for every Claude in the terminal. */
 export async function linesOf(terminal) {
   const { stdout } = await run(home, "-Terminal", terminals[terminal].pid);
-  return stdout.replace(/^B\t.*\n/gm, "");
+  return named(home, stdout).replace(/^B\t.*\n/gm, "");
 }
 
 /** What Windows wrote in its event log about PowerShell since then, of any program: the kind and the text of each entry. */
@@ -90,10 +105,18 @@ foreach ($log in 'Windows PowerShell', 'Microsoft-Windows-PowerShell/Operational
   return text.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
 }
 
-/** The branch lookup of one transcript, with the code and the text that the macOS script gives. */
+/** The branch lookup of one transcript, with the code and the text that the macOS script gives. The script only looks at
+ *  those of a session, so the transcript becomes the main one of a Claude, which is this process. */
 export async function lookUp(home, path) {
-  const { code, stdout, stderr } = await run(home, "-Branch", path);
-  const [, , answer, name] = stdout.trimEnd().split("\t");
+  const file = join(home, ".claude/projects", path), main = file.replace(/[^\\]*$/, `${NEW}.jsonl`), sessions = join(home, ".claude/sessions");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, `${process.pid}.json`), JSON.stringify({ sessionId: NEW, startedAt: START, entrypoint: "cli" }));
+  rmSync(main, { force: true });
+  try { linkSync(file, main); } catch { /* It isn't there. */ }
+  let mark = "1";
+  try { mark = markOf(main); } catch { /* The same. */ }
+  const { code, stdout, stderr } = await run(home, "-Foreground", process.pid, "-Branch", mark);
+  const [, , answer = "5", name] = stdout.trimEnd().split("\t"); // Without an answer it isn't known, as reader-windows.js has it.
   return { code: code || Number(answer), stdout: name ? `${name}\n` : "", stderr };
 }
 

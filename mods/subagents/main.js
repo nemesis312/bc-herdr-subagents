@@ -33,7 +33,7 @@ function newCollector(terminal) {
   if (system === "wsl") return system;
   if (!system) return new Collector({ reader: new MacReader({ exec, home: home() }) });
   const processes = () => processesOf(terminal, terminals());
-  return new Pace({ processes, collector: new Collector({ reader: new WindowsReader({ exec, home: home(), script: `${appHome()}/mods/subagents/reader.ps1`, pids: processes }) }) });
+  return new Pace({ processes, collector: new Collector({ reader: new WindowsReader({ exec, script: `${appHome()}/mods/subagents/reader.ps1`, pids: processes }) }) });
 }
 const modelOf = (id) => (id ? modelLabel(id) : { name: "Model not known yet", family: null });
 

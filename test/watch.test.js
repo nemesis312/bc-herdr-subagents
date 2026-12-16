@@ -5,7 +5,7 @@ import { watch as watchFiles } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { Collector } from "../mods/subagents/collect.js";
-import { WindowsReader } from "../mods/subagents/reader-windows.js";
+import { WHY, WindowsReader } from "../mods/subagents/reader-windows.js";
 import { Pace, Watch, processesOf, systemOf } from "../mods/subagents/watch.js";
 import { NEW, OLD, SIDE, START, home, lines, main, meta, register, said, transcript, usage } from "./made-up.js";
 
@@ -26,13 +26,13 @@ const AGENT = (session, id) => `./-p/${session}/subagents/agent-${id}`;
 /** A PC with one panel. `took` is how long a run takes, and `changes` what each file says now. */
 class Pc {
   constructor({ took = 400, status = "busy", terminals } = {}) {
-    Object.assign(this, { now: START, took, status, session: NEW, visible: true, runs: [], shown: [], alive: new Set(Object.values(FOLDERS)), watched: new Map(), news: [], fails: null, starts: 0 });
+    Object.assign(this, { now: START, took, status, session: NEW, visible: true, runs: [], shown: [], alive: new Set(Object.values(FOLDERS)), watched: new Map(), news: [], fails: null, starts: 0, checks: 0 });
     this.files = new Map(); // path -> { size, version, at }
     this.metas = new Map(); // path -> what its A line says after the path
     this.terminals = terminals ?? [{ address: "t1", pid: 10, foreground: { pid: 12 } }, { address: "t2", pid: 20, foreground: { pid: 22 } }, { address: "far/t1", pid: 30, foreground: { pid: 32 } }];
     const now = () => this.now;
     const processes = () => processesOf("t1", this.terminals);
-    this.reader = new WindowsReader({ exec: (...args) => this.exec(...args), home: "C:\\Users\\me", script: "C:\\mods/reader.ps1", pids: processes, now });
+    this.reader = new WindowsReader({ exec: (...args) => this.exec(...args), script: "C:\\mods/reader.ps1", pids: processes, now });
     this.collector = new Collector({ reader: this.reader, now });
     this.pace = new Pace({ collector: this.collector, processes, now });
     this.watch = new Watch({ watch: (path) => this.watchFolder(path), folders: FOLDERS, paces: () => [this.pace], now });
@@ -64,9 +64,11 @@ class Pc {
   register() { this.touch("sessions", "12.json"); }
 
   async exec(_command, args, { timeout }) {
-    const run = { at: this.now, branches: (args[args.indexOf("-Known") + 1] ?? "").includes("+") };
+    const why = args.at(-1) === WHY, answer = this.fails?.(args) ?? { code: 0, stdout: this.print(), stderr: "" };
+    // Before its first run, the reader asks whether scripts are allowed. Nearly always they are.
+    if (why && !answer.stdout.startsWith("forbidden")) { this.checks++; return { code: 0, stdout: "failed\r\n", stderr: "" }; }
+    const run = { at: this.now, branches: args.includes("-Ask"), why };
     this.runs.push(run);
-    const answer = this.fails?.(args) ?? { code: 0, stdout: this.print(), stderr: "" };
     const took = typeof this.took === "function" ? this.took() : this.took;
     await new Promise((done) => { run.done = done; run.until = this.now + Math.min(took, timeout); });
     run.ended = this.now;
@@ -143,6 +145,7 @@ test("with Claude idle, one run a minute", async () => {
   const runs = await pc.runsIn(30 * MINUTE);
   assert.ok(runs.length >= 28 && runs.length <= 30, `${runs.length} runs in 30 minutes`);
   for (const [i, run] of pc.runs.entries()) if (i) assert.ok(run.at - pc.runs[i - 1].at >= MINUTE, "never two in a minute");
+  assert.equal(pc.checks, 1, "whether scripts are allowed is asked only once");
 });
 
 test("a change shows within 3 s on a PC like the one measured, and a slow one rests twice what a run takes", async () => {
@@ -336,10 +339,11 @@ test("hidden or closed during a run, it keeps what that run read and starts noth
 test("a run that fails is tried twice more, and then once a minute", async () => {
   const pc = await quiet();
   pc.fails = (args) => (args.includes("-File") ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: "forbidden\r\n", stderr: "" });
-  const tries = async (ms, change) => (await pc.runsIn(ms, change)).length / 2; // A second one asks why.
+  const tries = async (ms, change) => (await pc.runsIn(ms, change)).filter(({ why }) => why).length; // Each one asks why.
   pc.save(MAIN);
   assert.equal(await tries(20 * SECOND), 3);
   assert.deepEqual([pc.last.state, pc.pace.problem], ["unreadable", "forbidden"]);
+  assert.equal(pc.runs.slice(-3).filter(({ why }) => why).length, 3, "once it's known to be forbidden, the script isn't even started");
   assert.ok(await tries(5 * MINUTE, (now) => { if (now % SECOND === 0) pc.save(MAIN); }) <= 5, "Claude's changes don't help");
   pc.visible = false;
   await pc.pass(SECOND);
@@ -395,7 +399,7 @@ test("a run that never ends, a PC that sleeps and a clock that changes don't sto
 function realPanel(terminal, terminals) {
   const runs = [], watchers = new Set(), processes = () => processesOf(terminal, terminals());
   // With "/" in the middle, as Herdr's appHome() and home() are joined in main.js.
-  const reader = new WindowsReader({ home, script: SCRIPT.replace(/\\mods\\subagents\\reader\.ps1$/, "/mods/subagents/reader.ps1"), pids: processes, exec: (...args) => { runs.push(Date.now()); return exec(...args); } });
+  const reader = new WindowsReader({ script: SCRIPT.replace(/\\mods\\subagents\\reader\.ps1$/, "/mods/subagents/reader.ps1"), pids: processes, exec: (...args) => { runs.push(Date.now()); return exec(...args); } });
   const pace = new Pace({ processes, collector: new Collector({ reader }) });
   const watch = (path) => {
     let watcher;

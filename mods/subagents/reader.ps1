@@ -2,16 +2,26 @@
 # and compiles nothing, and starts no program. The lines it prints are described in docs/reader.md, and reader-windows.js
 # runs it. Prompts, answers, commands and working folders never leave it.
 #
+# Windows writes each start of PowerShell in its event log, with all that follows "-File". So that is only numbers: no
+# folder, no name, and no ID of a session or an agent. Files are told apart by their "mark", the last 10 digits of the
+# time they were created.
+#
 # For PowerShell 5.1. This file has only ASCII characters, as that version reads any other as the PC's own alphabet. It
 # uses .NET directly instead of PowerShell's commands: loading those takes time, and fails if PowerShell 7 started this.
 # Calling a function takes a tenth of a millisecond or more, so what is done for every agent or line is in the loop itself.
 param(
-  [string]$UserHome, # The folder that has .claude.
   [int]$Foreground,  # The terminal's foreground process, or 0.
   [int]$Terminal,    # The terminal's own process, or 0.
-  [string]$Known,    # What the panel already knows: see Read-Known.
   [int]$Budget = 9000, # Milliseconds this run may take.
-  [string]$Branch    # Only looks up the branch for this transcript, also in a folder that may not answer.
+  # What the panel already knows, if the session's main transcript is still the one with the mark $Main. Lists have commas.
+  [string]$Main,
+  [long]$Since,      # It has read every file last changed before this second (since 1970),
+  [string]$Again,    # but not the ones with these marks.
+  [string]$Same,     # It has also read these later ones, by their whole stamp.
+  [string]$Wait,     # <mark>:<size> of big transcripts it read a moment ago: they can wait if they only grew.
+  [string]$Ask,      # The marks of transcripts whose branch is due.
+  [string]$Branch,   # Only looks up the branch of the transcript with this mark, also in a folder that may not answer.
+  [string]$UserHome  # Only for tests: the folder that has .claude. Otherwise it's this user's.
 )
 $ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -132,27 +142,14 @@ function Find-Sessions {
 
 # --- The session's files
 
-# What the panel knows, as items between "|". One that starts with "./" is the folder of those after it. Any other is
-# <ID>*<stamp of its transcript>*<stamp of its meta.json>, where a stamp may be missing. Before it, "+" asks for its
-# branch. After the stamps, "r" says that it was read a moment ago, and "f" that the agent had finished.
-$knownTranscripts = [Collections.Generic.Dictionary[string, object]]::new()
-$knownMetas = [Collections.Generic.Dictionary[string, object]]::new()
-$asked = [Collections.Generic.HashSet[string]]::new()
-function Read-Known {
-  $folder = $prefix = ''
-  foreach ($item in $Known.Split('|')) {
-    if ($item.StartsWith('./', $ordinal)) {
-      $folder = $item
-      $prefix = if ($item.EndsWith('/subagents/', $ordinal)) { 'agent-' } else { '' }
-      continue
-    }
-    $part = $item.Split('*')
-    if ($part.Length -ne 3) { continue }
-    $path = $folder + $prefix + $part[0].TrimStart('+')
-    if ($part[0].StartsWith('+', $ordinal)) { $null = $asked.Add("$path.jsonl") }
-    if ($part[1]) { $knownTranscripts["$path.jsonl"] = @($part[1].TrimEnd('r'), $part[1].EndsWith('r', $ordinal)) }
-    if ($part[2]) { $knownMetas["$path.meta.json"] = @($part[2].TrimEnd('f'), $part[2].EndsWith('f', $ordinal)) }
+# A list of the panel, with the number after ":" of those that have one.
+function Read-List([string]$text) {
+  $list = [Collections.Generic.Dictionary[string, long]]::new()
+  foreach ($item in $text.Split(',')) {
+    $at = $item.IndexOf(':')
+    if ($at -gt 0 -and $at -eq $item.LastIndexOf(':')) { $list[$item.Substring(0, $at)] = [long]$item.Substring($at + 1) } elseif ($item) { $list[$item] = 0 }
   }
+  , $list
 }
 
 # Adds the files of a session, and gives its transcripts with the newest copy of each, the main one first.
@@ -162,15 +159,23 @@ function Find-Transcripts([string]$session) {
   $newest[''] = $null # The main one, which has no ID. This keeps its place, the first.
   $hex = [regex]'^[0-9a-f]+\z'
   $epoch = $epoch; $out = $out; $special = $special; $json = $json # Variables of the function itself are much faster.
-  $knownTranscripts = $knownTranscripts; $knownMetas = $knownMetas
-  foreach ($folder in [IO.Directory]::GetDirectories("$root\projects")) {
-    $project = './' + [IO.Path]::GetFileName($folder)
+  $projects = @(foreach ($folder in [IO.Directory]::GetDirectories("$root\projects")) { , @($folder, [IO.FileInfo]::new("$folder\$session.jsonl")) })
+  # Nothing is known, unless it's about this session.
+  $before = 0; $unread = $later = $waiting = Read-List ''
+  if ($Branch) { $before = [long]::MaxValue } # Nothing has to be read.
+  elseif ($Main -and @(foreach ($each in $projects) { if ($each[1].Exists -and "$($each[1].CreationTimeUtc.Ticks % 10000000000)" -ceq $Main) { 1 } }).Length) {
+    $before = $Since; $unread = Read-List $Again; $later = Read-List $Same; $waiting = Read-List $Wait
+  }
+  foreach ($each in $projects) {
+    $folder, $info = $each
+    $agents = "$folder\$session\subagents"; $called = [IO.Directory]::Exists($agents)
+    if (-not $info.Exists -and -not $called) { continue }
+    # The folder's name is made of the working folder, so the lines have its mark instead.
+    $project = "./$([IO.Directory]::GetCreationTimeUtc($folder).Ticks % 10000000000)"
     # What to look at: the name in the lines, the file, and the agent's ID.
     $files = [Collections.Generic.List[object]]::new()
-    $info = [IO.FileInfo]::new("$folder\$session.jsonl")
     if ($info.Exists) { $files.Add(@("$project/$session.jsonl", $info, '', $false)) }
-    $agents = "$folder\$session\subagents"
-    if ([IO.Directory]::Exists($agents)) {
+    if ($called) {
       $list = ([IO.DirectoryInfo]::new($agents)).GetFiles('agent-*')
       $names = [string[]]@(foreach ($info in $list) { $info.Name })
       [Array]::Sort($names, $list, [StringComparer]::Ordinal) # Not every disk gives them in order.
@@ -204,18 +209,19 @@ function Find-Transcripts([string]$session) {
         }
       } catch { continue }
       $ticks = $info.LastWriteTimeUtc.Ticks; $ticks -= $ticks % 10000000
-      # The identity is the end of the creation time. PowerShell 5.1 can't ask for the file's own number.
-      $stamp = "${size}:$(($ticks - $epoch) / 10000000):$($info.CreationTimeUtc.Ticks % 10000000000)"
+      # PowerShell 5.1 can't ask for the file's own number, so its mark must do.
+      $born = $info.CreationTimeUtc.Ticks; $mark = "$($born % 10000000000)"
+      $seconds = ($ticks - $epoch) / 10000000; $stamp = "${size}:${seconds}:$mark"
+      $known = -not $unread.ContainsKey($mark) -and ($seconds -lt $before -or $later.ContainsKey($stamp))
       $out.Add("F $stamp $path")
       if (-not $isMeta) {
         if ($id -and -not $hex.IsMatch($id)) { continue }
-        $before = $newest[$id]
-        if (-not $before -or $before.ticks -le $ticks) { $newest[$id] = @{ path = $path; full = $info.FullName; size = $size; ticks = $ticks; stamp = $stamp; finished = $false } }
+        $copy = $newest[$id]
+        if (-not $copy -or $copy.ticks -le $ticks) { $newest[$id] = @{ path = $path; full = $info.FullName; size = $size; ticks = $ticks; mark = $mark; stale = -not $known; isNew = ($born - $epoch) / 10000000 -ge $before; finished = $false } }
         continue
       }
-      $before = $knownMetas[$path]
-      if ($before -and $before[0] -ceq $stamp) { $finished = $before[1] } else {
-        $finished = $false
+      $finished = $false # Not asked of one that is known: the panel sends no finished agent in $Wait or $Ask.
+      if (-not $known) {
         try { $row = $json.DeserializeObject((Read-Text $info.FullName)) } catch { $row = $null }
         if ($row -is [Collections.IDictionary]) {
           $finished = $row['finished'] -eq $true
@@ -230,8 +236,8 @@ function Find-Transcripts([string]$session) {
           $out.Add("A`t$path`t$($texts[0])`t$($texts[1])`t$($texts[2])`t$($texts[3])`t$($flags[0])`t$($flags[1])`t$($texts[4])")
         }
       }
-      $before = $metas[$id]
-      if (-not $before -or $before[0] -le $ticks) { $metas[$id] = $ticks, $finished }
+      $copy = $metas[$id]
+      if (-not $copy -or $copy[0] -le $ticks) { $metas[$id] = $ticks, $finished }
     }
   }
   foreach ($id in $newest.Keys) {
@@ -239,13 +245,8 @@ function Find-Transcripts([string]$session) {
     if (-not $file) { continue }
     $meta = $metas[$id]
     if ($meta) { $file.finished = $meta[1] }
-    # The same rule as staleFiles() in collect.js.
-    $before = $knownTranscripts[$file.path]
-    $file.stale = -not $before -or $before[0] -cne $file.stamp
-    if ($before -and $file.stale -and $before[1] -and $file.size -gt 20000000 -and -not $file.finished) {
-      $size, $null, $identity = $before[0].Split(':')
-      if ($file.size -ge [long]$size -and $file.stamp.EndsWith(":$identity", $ordinal)) { $file.stale = $false }
-    }
+    # With what the panel sent, the same rule as staleFiles() in collect.js.
+    if ($file.stale -and $file.size -gt 20000000 -and $waiting.ContainsKey($file.mark) -and $file.size -ge $waiting[$file.mark] -and -not $file.finished) { $file.stale = $false }
     $file
   }
 }
@@ -399,23 +400,6 @@ function Find-Folder([string]$full) {
     }
   } finally { $stream.Dispose() }
 }
-# Whether a folder may keep whoever opens it waiting: on the network, or behind a link that may lead there.
-function Test-Apart([string]$path) {
-  if ($path -notmatch '^[A-Z]:\\') { return $true }
-  $at = $path.Substring(0, 3)
-  if ([IO.DriveInfo]::new($at).DriveType -eq [IO.DriveType]::Network) { return $true }
-  foreach ($name in $path.Substring(3).Split('\')) {
-    if (-not $name) { continue }
-    $at = if ($at.EndsWith('\', $ordinal)) { $at + $name } else { "$at\$name" }
-    if (-not $links.ContainsKey($at)) {
-      # This asks about the link itself, and doesn't open what it leads to. A junction can't lead to the network.
-      try { $links[$at] = [IO.File]::GetAttributes((Get-LongPath $at)).HasFlag([IO.FileAttributes]::ReparsePoint) -and ([IO.DirectoryInfo]::new((Get-LongPath $at))).LinkType -eq 'SymbolicLink' }
-      catch { return $false } # It isn't there, or can't be opened: whoever looks finds out.
-    }
-    if ($links[$at]) { return $true }
-  }
-  $false
-}
 # A path with "/" or "..", as Windows wants it.
 function Resolve-Full([string]$path) {
   $path = $path.Replace('/', '\')
@@ -426,6 +410,72 @@ function Resolve-Full([string]$path) {
     elseif ($part -and $part -cne '.') { $parts.Add($part) }
   }
   $root + ($parts -join '\')
+}
+# Where a path on this computer is once its links are followed, or nothing if it leads to another one. It asks about each
+# link itself, so it never opens what is behind one. `symbolic` says that there was a symbolic link.
+function Resolve-Local([string]$path) {
+  $symbolic = $false
+  :next for ($hops = 0; $hops -lt 40; $hops++) {
+    if ($path -notmatch '^[A-Z]:\\' -or [IO.DriveInfo]::new($path.Substring(0, 3)).DriveType -eq [IO.DriveType]::Network) { break }
+    $above = $path.Substring(0, 3)
+    $names = $path.Substring(3).Split('\')
+    for ($i = 0; $i -lt $names.Length; $i++) {
+      if (-not $names[$i]) { continue }
+      $at = $above.TrimEnd('\') + '\' + $names[$i]
+      $type, $target = Read-Link $at
+      if ($type -eq 'gone') { break } # Whoever looks finds out.
+      if ($type) {
+        if ($type -eq 'SymbolicLink') { $symbolic = $true }
+        $rest = if ($i + 1 -lt $names.Length) { '\' + ($names[($i + 1)..($names.Length - 1)] -join '\') } else { '' }
+        # One that can't be asked has no target. Windows gives "UNC\computer\share" for a link to another computer.
+        if (-not $target -or $target -match '^(UNC\\|[\\/]{2})') { return @{ path = $null; symbolic = $symbolic } }
+        if ($target -match '^[\\/]') { $target = $path.Substring(0, 2) + $target } elseif ($target -notmatch '^[A-Z]:[\\/]') { $target = "$above\$target" }
+        $path = Resolve-Full ($target + $rest)
+        continue next
+      }
+      $above = $at
+    }
+    return @{ path = $path; symbolic = $symbolic }
+  }
+  @{ path = $null; symbolic = $symbolic }
+}
+# The type of a link and where it says it leads, nothing if it isn't one, 'gone' if it isn't there, or 'closed' if it can't be asked.
+function Read-Link([string]$path) {
+  if (-not $links.ContainsKey($path)) {
+    $links[$path] = $null
+    try {
+      if ([IO.File]::GetAttributes((Get-LongPath $path)).HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        $info = [IO.DirectoryInfo]::new((Get-LongPath $path))
+        $type = $info.LinkType; $target = [string]@($info.Target)[0]
+        # A junction can also be where another disk of this PC is mounted, which has no path. Files in the cloud aren't links.
+        if ($type -eq 'SymbolicLink' -or ($type -eq 'Junction' -and $target -match '^([A-Z]:[\\/]|UNC\\|[\\/]{2})')) { $links[$path] = $type, $target }
+      }
+    } catch { $links[$path] = , $(if (Test-Gone $_) { 'gone' } else { 'closed' }) }
+  }
+  $links[$path]
+}
+# Where something that a repo names can be opened, or nothing. Opening a folder of another computer sends it proof of who
+# the user is. So nothing in a repo may lead to one, except to where the working folder $from already is, and without links.
+function Find-Allowed([string]$path, [string]$from) {
+  $local = (Resolve-Local $path).path
+  if ($local) { return $local }
+  if ($path.StartsWith('\\', $ordinal)) {
+    if ($from -notmatch '^\\\\' -or $path.Split('\')[2] -ne $from.Split('\')[2]) { return }
+    $at = '\\' + $path.Split('\')[2]; $names = $path.Substring($at.Length).Split('\')
+  } else {
+    if ($path.Substring(0, 2) -ne $from.Substring(0, 2)) { return }
+    $at = $path.Substring(0, 2); $names = $path.Substring(2).Split('\')
+  }
+  $share = if ($at.Length -gt 2) { 1 } else { 0 } # "\\computer\share" is the top, and can't be a link.
+  foreach ($name in $names) {
+    if (-not $name) { continue }
+    $at += "\$name"
+    if ($share-- -gt 0 -or "$from\".StartsWith("$at\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+    $type = @(Read-Link $at)[0]
+    if ($type -eq 'gone') { break }
+    if ($type -in 'SymbolicLink', 'closed') { return } # The other computer itself follows a junction.
+  }
+  $path
 }
 function Read-FirstLine([string]$path) {
   $stream = Open-Shared (Get-LongPath $path)
@@ -438,31 +488,40 @@ function Read-FirstLine([string]$path) {
 function Get-Kind([string]$path) {
   try { [IO.File]::GetAttributes((Get-LongPath $path)) } catch { if (-not (Test-Gone $_)) { throw } }
 }
+# A file kept only in the cloud has to be downloaded, which may wait for the network. Both of these say so.
+$cloud = 0x401000
 # What the B line says about a folder: a code, and the branch if it has one.
 function Find-Branch([string]$folder, [bool]$apart) {
   if ($folder -match '[\x00-\x1F]' -or $folder -notmatch '^([A-Z]:[\\/]|[\\/]{2}[^\\/?.])') { return 5 }
-  $at = Resolve-Full $folder
-  if (-not $apart -and (Test-Apart $at)) { return 6 }
+  $at = $from = Resolve-Full $folder
+  if (-not $apart) {
+    $real = Resolve-Local $at
+    if (-not $real.path -or $real.symbolic) { return 6 }
+  }
   try {
     if ($null -eq (Get-Kind $at)) { return 0 }
     $null = [IO.Directory]::GetFileSystemEntries((Get-LongPath $at), '.git') # Says no if it isn't allowed to look.
     while ($true) {
       $git = $at.TrimEnd('\') + '\.git'
       $kind = Get-Kind $git
+      if ($null -ne $kind -and $kind.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        $git = Find-Allowed $git $from
+        if (-not $git) { return 0 }
+        $kind = Get-Kind $git
+      }
       if ($null -ne $kind) {
         if ($kind.HasFlag([IO.FileAttributes]::Directory)) {
           if ($null -ne (Get-Kind "$git\HEAD")) { break }
         } else { # A worktree or a submodule: the file says where its data is.
+          if (-not $apart -and ([int]$kind -band $cloud)) { return 6 }
           $line = Read-FirstLine $git
           if (-not $line.StartsWith('gitdir: ', $ordinal) -or $line.Length -lt 9 -or $line -match '[\x00-\x1F]') { return 0 }
           $git = $line.Substring(8)
-          if ($git -match '^[\\/]{2}') {
-            # Opening a folder of another computer sends it proof of who the user is. A repo can't send it elsewhere.
-            if ((Resolve-Full $git).Split('\')[2] -ne $at.Split('\')[2] -or $at -notmatch '^\\\\') { return 0 }
-          } elseif ($git -match '^[\\/]') { $git = if ($at -match '^[A-Z]:') { $at.Substring(0, 2) + $git } else { return 0 } }
+          if ($git -match '^[\\/]{2}') { } # Of another computer, or of this one by its name.
+          elseif ($git -match '^[\\/]') { $git = if ($at -match '^[A-Z]:') { $at.Substring(0, 2) + $git } else { return 0 } }
           elseif ($git -notmatch '^[A-Z]:[\\/]') { $git = "$at\$git" }
-          $git = Resolve-Full $git
-          if (-not $apart -and (Test-Apart $git)) { return 6 }
+          $git = Find-Allowed (Resolve-Full $git) $from
+          if (-not $git) { return 0 }
           break
         }
       }
@@ -472,11 +531,15 @@ function Find-Branch([string]$folder, [bool]$apart) {
       $at = $at.Substring(0, $up)
       if ($at.Length -eq 2) { $at += '\' }
     }
-    $kind = Get-Kind "$git\HEAD"
+    $file = "$git\HEAD"; $kind = Get-Kind $file
+    if ($null -ne $kind -and $kind.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+      $file = Find-Allowed $file $from
+      if (-not $file) { return 0 }
+      $kind = Get-Kind $file
+    }
     if ($null -eq $kind -or $kind.HasFlag([IO.FileAttributes]::Directory)) { return 0 }
-    # One kept only in the cloud has to be downloaded, which may wait for the network. 0x400000 says so too.
-    if (-not $apart -and ([int]$kind -band 0x401000)) { return 6 }
-    $line = Read-FirstLine "$git\HEAD"
+    if (-not $apart -and ([int]$kind -band $cloud)) { return 6 }
+    $line = Read-FirstLine $file
     # Where Git keeps branches in another format (reftable), HEAD always says ".invalid".
     if (-not $line.StartsWith('ref: refs/heads/', $ordinal) -or $line -ceq 'ref: refs/heads/.invalid') { return 0 }
     return 0, ($line.Substring(16) -replace '[\x00-\x1F]', '')
@@ -499,8 +562,11 @@ function Read-All {
   }
   if (-not $session) { return }
   if (-not [IO.Directory]::Exists("$root\projects")) { exit 3 }
-  if ($Known) { Read-Known }
   $transcripts = @(Find-Transcripts $session.id)
+  if ($Branch) {
+    foreach ($file in $transcripts) { if ($file.mark -ceq $Branch) { Add-Branch $file.path $file.full $true } }
+    return
+  }
 
   # The small ones first. If not all fit in the time of this run, what was read is kept, and the next one goes on.
   $stale = @(foreach ($file in $transcripts) { if ($file.stale) { $file } })
@@ -519,20 +585,31 @@ function Read-All {
 
   # With many, the rest are asked for again the next time, so that no run takes long.
   $began = $clock.ElapsedMilliseconds; $looked = 0
+  $asked = Read-List $Ask
   foreach ($file in $transcripts) {
     if (($looked -ge 20 -and $clock.ElapsedMilliseconds - $began -gt 100) -or $clock.ElapsedMilliseconds -gt $Budget) { break }
-    if ($asked.Contains($file.path) -or (-not $knownTranscripts.ContainsKey($file.path) -and -not $file.finished)) { Add-Branch $file.path $file.full $false; $looked++ }
+    if ($asked.ContainsKey($file.mark) -or ($file.isNew -and -not $file.finished)) { Add-Branch $file.path $file.full $false; $looked++ }
   }
 }
 
 try {
+  # What this run was allowed counts more than what the person chose for themselves or for this PC, so that is asked here.
+  # What a company chose counts more than all that, and then Windows has already decided.
+  $shell = 'Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell'; $company = 'Software\Policies\Microsoft\Windows\PowerShell'
+  foreach ($key in "HKEY_LOCAL_MACHINE\$company", "HKEY_CURRENT_USER\$company", "HKEY_CURRENT_USER\$shell", "HKEY_LOCAL_MACHINE\$shell") {
+    $policy = [Microsoft.Win32.Registry]::GetValue($key, 'ExecutionPolicy', $null)
+    if (-not $policy) { continue }
+    if ($key.EndsWith($shell, $ordinal) -and $policy -in 'AllSigned', 'Restricted') { exit 5 }
+    break
+  }
   # Part of Windows. It reads JSON several times faster than PowerShell's own command.
   $null = [Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
   $json = [Web.Script.Serialization.JavaScriptSerializer]::new()
   $json.MaxJsonLength = [int]::MaxValue; $json.RecursionLimit = 1000
   $links = @{}; $folders = [Collections.Generic.Dictionary[string, object]]::new()
+  if (-not $UserHome) { $UserHome = [Environment]::GetFolderPath('UserProfile') }
   $root = (Get-LongPath $UserHome).TrimEnd('\') + '\.claude'
-  if ($Branch) { Add-Branch $Branch ("$root\projects\" + $Branch.Substring(2).Replace('/', '\')) $true } else { Read-All }
+  Read-All
   # Everything at once, so a run that is stopped halfway says nothing. As bytes: the console's alphabet doesn't matter.
   if ($out.Count) {
     $bytes = $utf8.GetBytes(($out -join "`n") + "`n")
