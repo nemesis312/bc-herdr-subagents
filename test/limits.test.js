@@ -70,6 +70,8 @@ test("no file, not read yet, and nothing in it yet", () => {
   const { message, command } = limits(null, NOW);
   assert.match(message, /^Run this in a terminal/);
   assert.equal(command, INSTALL);
+  assert.ok(!message.includes("Git"));
+  assert.deepEqual(limits(null, NOW, true), { message: `${message} The command needs Git.`, command }, "on Windows, where it's often missing");
   assert.deepEqual(limits(undefined, NOW), { message: "Loading…" });
   assert.deepEqual(show({ readAt: null, fiveHour: null, sevenDay: null }), WAITING);
   assert.deepEqual(show({ fiveHour: null, sevenDay: null }), WAITING);

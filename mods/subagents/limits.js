@@ -9,6 +9,7 @@ const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const WINDOWS = [["fiveHour", "5-hour window", 5 * HOUR], ["sevenDay", "Weekly", 7 * DAY]];
 const WARN = 90;
 
+const INVITE = "Run this in a terminal to see your plan limits here. Then start a new Claude Code session, or type /reload-plugins in an open one.";
 const NEXT = "New numbers after Claude's next reply.";
 const CHECK = "If this doesn't change, check that the plugin is on.";
 const WAITING = { message: "Waiting for Claude's next reply. Accounts without plan limits, such as API keys, stay like this." };
@@ -51,10 +52,11 @@ function row(name, length, { usedPct, resetsAt }, readAt, now) {
 }
 
 /** What the section says: a `message`, with the `command` to copy if there is one, or `rows` and a `note` with their age.
- *  `text` is the plugin's file: undefined until it's read, null without one. */
-export function limits(text, time) {
+ *  `text` is the plugin's file: undefined until it's read, null without one. Claude Code gets the plugin with Git, which
+ *  many PCs with Windows (`onWindows`) don't have. */
+export function limits(text, time, onWindows = false) {
   if (text === undefined) return { message: "Loading…" };
-  if (text === null) return { message: "Run this in a terminal to see your plan limits here. Then start a new Claude Code session, or type /reload-plugins in an open one.", command: INSTALL };
+  if (text === null) return { message: onWindows ? `${INVITE} The command needs Git.` : INVITE, command: INSTALL };
   const reading = parse(text);
   if (!reading) return UNREADABLE;
   const { readAt } = reading;

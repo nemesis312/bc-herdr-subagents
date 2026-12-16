@@ -449,6 +449,13 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     assert.equal(runs.length, 2, "a change");
   });
 
+  test("only on Windows, Plan limits says that the plugin's command needs Git", async () => {
+    assert.ok(!has(await panel(), "Git"));
+    for (wsl of [undefined, "Ubuntu"]) assert.ok(has(await onWindows(), "The command needs Git."));
+    limitsFile = reading();
+    assert.ok(!has(await onWindows(), "Git"), "once the plugin is there");
+  });
+
   test("a panel that starts before its window waits for it to know the system", async () => {
     for (const [name, reader] of [["windows", "WindowsReader"], ["macos", "MacReader"]]) {
       [system, noWindow, runs] = [name, true, []];

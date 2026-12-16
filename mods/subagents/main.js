@@ -155,7 +155,7 @@ export default class Subagents extends View {
     const view = {
       width, sections, agents,
       settingsOpen: this.settingsOpen,
-      limits: isOn("limits") ? { ...limits(this.limits.text, Date.now()), copied: this.copied?.command === INSTALL } : null,
+      limits: isOn("limits") ? { ...limits(this.limits.text, Date.now(), systemOf(window(), settings()) !== null), copied: this.copied?.command === INSTALL } : null,
       usage: isOn("usage") ? { bars: usageBars(data ? this.models(data) : [], width), none: data ? "No tokens yet" : "No tokens to show" } : null,
       whole: scrollsWhole(height, this.above + this.below, agents?.tree ? place(agents.tree, width).height : 0, was),
     };
