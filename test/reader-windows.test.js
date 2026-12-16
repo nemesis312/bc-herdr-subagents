@@ -715,12 +715,14 @@ test("real: a branch changes though nothing else does", real, async () => {
   assert.equal(await branch(), "next");
 });
 
-// An address that nobody has: Windows waits some 20 s for an answer.
-const SILENT = "\\\\192.0.2.1\\share";
-const WAITS = [2500, 2.5]; // What areSoon() gets, to tell that apart from a usual run, which takes about 1 s.
+// An address that nobody has: Windows waits 21 s for an answer. But it remembers that for a while, and then says no at
+// once, so each look has to get another address.
+let addresses = 0;
+const silent = () => `\\\\192.0.2.${++addresses}\\share`;
+const noWait = (usual) => usual + 10000; // For areSoon().
 test("real: a network folder that doesn't answer doesn't hold up the rest", real, async () => {
   const one = repo("one", "main");
-  await areSoon({ small: () => look(one, one), away: async () => assert.deepEqual((await look(one, `${SILENT}\\app`)).rows, [["0", "main"], ["6", ""]]) }, ...WAITS);
+  await areSoon({ small: () => look(one, one), away: async () => assert.deepEqual((await look(one, `${silent()}\\app`)).rows, [["0", "main"], ["6", ""]]) }, noWait);
 
   // The same through the collector: its own run is stopped, and only that branch is missing.
   const result = await collector({ limits: "branches" }).collect("t1c");
@@ -733,32 +735,39 @@ test("real: a network folder that doesn't answer doesn't hold up the rest", real
 test("real: a repo can't send the user to another computer", real, async () => {
   const one = repo("one", "main");
   mkdirSync(join(home, "trap"));
-  for (const to of [`${SILENT}\\x`, "//192.0.2.1/share/x", "\\\\.\\pipe\\x"]) {
-    writeFileSync(join(home, "trap/.git"), `gitdir: ${to}\n`);
-    await areSoon({ small: () => look(one, one), [to]: async () => assert.deepEqual((await look(one, join(home, "trap"))).rows, [["0", "main"], ["0", ""]], to) }, ...WAITS);
-  }
+  const to = { "another computer": () => `${silent()}\\x`, "the same with slashes": () => `${silent()}\\x`.replaceAll("\\", "/"), "a pipe": () => "\\\\.\\pipe\\x" };
+  await areSoon({ small: () => look(one, one), ...Object.fromEntries(Object.entries(to).map(([name, path]) => [name, async () => {
+    writeFileSync(join(home, "trap/.git"), `gitdir: ${path()}\n`);
+    assert.deepEqual((await look(one, join(home, "trap"))).rows, [["0", "main"], ["0", ""]], name);
+  }])) }, noWait);
 });
 
 test("real: no link in a repo leads to another computer", real, async () => {
   const one = repo("one", "main"), at = (...parts) => join(home, "trap", ...parts);
-  // A folder that links to the network in the middle of the way, and one that a junction hides.
-  symlinkSync(SILENT, join(home, "away"), "dir");
-  symlinkSync(join(home, "away"), join(home, "hidden"), "junction");
+  let nobody;
   const traps = {
-    ".git is a link to a folder": () => symlinkSync(`${SILENT}\\x`, at(".git"), "dir"),
-    ".git is a link to a file": () => symlinkSync(`${SILENT}\\x`, at(".git"), "file"),
+    ".git is a link to a folder": () => symlinkSync(`${nobody}\\x`, at(".git"), "dir"),
+    ".git is a link to a file": () => symlinkSync(`${nobody}\\x`, at(".git"), "file"),
     ".git is a link to a link": () => symlinkSync(join(home, "away"), at(".git"), "dir"),
-    "HEAD is a link": () => { mkdirSync(at(".git")); symlinkSync(`${SILENT}\\HEAD`, at(".git/HEAD"), "file"); },
+    "HEAD is a link": () => { mkdirSync(at(".git")); symlinkSync(`${nobody}\\HEAD`, at(".git/HEAD"), "file"); },
     "gitdir: goes through a link": () => writeFileSync(at(".git"), `gitdir: ${join(home, "away", "x")}\n`),
     "gitdir: goes through a relative path to a link": () => writeFileSync(at(".git"), "gitdir: ../away/x\n"),
     "gitdir: goes through a junction to a link": () => writeFileSync(at(".git"), `gitdir: ${join(home, "hidden", "x")}\n`),
-    "gitdir: leads to a HEAD that is a link": () => { mkdirSync(at("data")); symlinkSync(`${SILENT}\\HEAD`, at("data/HEAD"), "file"); writeFileSync(at(".git"), "gitdir: data\n"); },
+    "gitdir: leads to a HEAD that is a link": () => { mkdirSync(at("data")); symlinkSync(`${nobody}\\HEAD`, at("data/HEAD"), "file"); writeFileSync(at(".git"), "gitdir: data\n"); },
   };
-  for (const [name, set] of Object.entries(traps)) {
-    rmSync(at(), { recursive: true, force: true });
+  const lay = async (name) => {
+    for (const path of ["trap", "away", "hidden"]) rmSync(join(home, path), { recursive: true, force: true });
+    nobody = silent();
+    // A folder that links to the network in the middle of the way, and one that a junction hides.
+    symlinkSync(nobody, join(home, "away"), "dir");
+    symlinkSync(join(home, "away"), join(home, "hidden"), "junction");
     mkdirSync(at());
-    set();
-    await areSoon({ small: () => look(one, one), [name]: async () => assert.deepEqual((await look(one, at())).rows, [["0", "main"], ["0", ""]], name) }, ...WAITS);
+    traps[name]();
+    assert.deepEqual((await look(one, at())).rows, [["0", "main"], ["0", ""]], name);
+  };
+  await areSoon({ small: () => look(one, one), ...Object.fromEntries(Object.keys(traps).map((name) => [name, () => lay(name)])) }, noWait);
+  for (const name of Object.keys(traps)) {
+    await lay(name);
     let now = Date.now();
     const c = collector({ now: () => now });
     for (let i = 0; i < 3; i++) { assert.equal((await c.collect("t1c")).agents[0].branch, null, name); now += 1000; }
@@ -913,12 +922,12 @@ test("real: no prompt, folder, computer or user name leaves the script", real, a
   register(print(), { cwd: at, sessionId: SIDE, pidDomain: `win32:${hostname()}` });
   write(`${folder(NEW, project)}.jsonl`, lines({ ...asked(1, `prompt ${SECRET}`), cwd: at }, { ...said("msg_1", 2, usage(1), tool("Bash", { command: SECRET, file_path: SECRET })), cwd: at }));
   write(`${folder(NEW, project)}/subagents/agent-a1.meta.json`, JSON.stringify({ agentType: "Explore", description: "Task", worktreePath: at }));
-  const file = write(`${folder(NEW, project)}/subagents/agent-a1.jsonl`, lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${SILENT}\\${SECRET}` }));
+  const file = write(`${folder(NEW, project)}/subagents/agent-a1.jsonl`, lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${silent()}\\${SECRET}` }));
   const all = [], see = async (...args) => { const { code, stdout, stderr } = await run(home, ...args); all.push(stdout + stderr); return code; };
   const { own } = pids("t1c"), front = ["-Foreground", claude().pid, "-Terminal", own];
   assert.equal(await see(...front), 0);
   assert.equal(await see("-Terminal", own), 0);
-  for (const bad of [`gitdir: ${SILENT}\\${SECRET}`, `gitdir: /${SECRET}`, SECRET]) {
+  for (const bad of [`gitdir: ${silent()}\\${SECRET}`, `gitdir: /${SECRET}`, SECRET]) {
     writeFileSync(join(at, ".git"), bad);
     assert.equal(await see(...front), 0);
     assert.equal(await see(...front, "-Branch", markOf(join(home, ".claude", `${folder(NEW, project)}.jsonl`))), 0);

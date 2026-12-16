@@ -138,7 +138,7 @@ test("huge lines don't slow it down", async () => {
     backslashes: [line({ text: "\\".repeat(5e5), cwd })],
   };
   const see = (name, content) => async () => { transcript(...content); assert.equal((await run()).stdout, "main\n", name); };
-  await areSoon({ small: see("small", [line({ cwd })]), ...Object.fromEntries(Object.entries(cases).map(([name, content]) => [name, see(name, content)])) }, 1500, 2.5);
+  await areSoon({ small: see("small", [line({ cwd })]), ...Object.fromEntries(Object.entries(cases).map(([name, content]) => [name, see(name, content)])) }, (usual) => Math.max(1500, 2.5 * usual));
 });
 
 test("the folder never appears in the output or in an error", async () => {

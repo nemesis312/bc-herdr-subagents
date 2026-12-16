@@ -55,9 +55,14 @@ jobs:
         run: node test/windows/log.js
 
   # Temporary.
-  slow:
+  suite:
     runs-on: windows-2025
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+        busy: [0, 4, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,7 +70,30 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - run: node test/windows/slow.js waits
+      - run: node test/windows/busy.js ${{ matrix.busy }}
         shell: cmd
-      - run: node test/windows/slow.js
+      - run: |
+          npm test -- --test-reporter=tap > out.txt 2>&1 || true
+          echo "DIAG round 1"; grep -E '^ *not ok' -A40 out.txt | sed "s/^/DIAG /" || true; grep -E '^# (pass|fail|skipped|duration)' out.txt | sed "s/^/DIAG /" || true
+        shell: bash
+      - run: |
+          npm test -- --test-reporter=tap > out.txt 2>&1 || true
+          echo "DIAG round 2"; grep -E '^ *not ok' -A40 out.txt | sed "s/^/DIAG /" || true; grep -E '^# (pass|fail|skipped|duration)' out.txt | sed "s/^/DIAG /" || true
+        shell: bash
+
+  slow:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        busy: [0, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: node test/windows/slow.js ${{ matrix.busy }}
         shell: cmd

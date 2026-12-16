@@ -214,12 +214,12 @@ const small = () => promptsOf(lines(typed(1, "Go")));
 test("huge lines are read soon", async () => {
   const code = '  "key": "va\\\\lue",\n\tconst x = {"a": [1]};\n\\', long = code.repeat(2e6 / code.length);
   const content = lines(typed(1, [block("Go"), image("A".repeat(5e6))]), typed(2, long), typed(3, "x", { extra: Array(3e5).fill(1) }), typed(4, "\n".repeat(4900)), typed(5, "<pasted_content id=".repeat(500)));
-  await areSoon({ small, huge: async () => assert.equal((await promptsOf(content)).messages.length, 5) }, 5000, 7);
+  await areSoon({ small, huge: async () => assert.equal((await promptsOf(content)).messages.length, 5) }, (usual) => Math.max(5000, 7 * usual));
 });
 
 test("a line with very many images is read soon", async () => {
   const content = lines(typed(1, "Go", { extra: Array.from({ length: 10000 }, () => ({ data: "A".repeat(1100) })) }));
-  await areSoon({ small, images: async () => assert.deepEqual((await promptsOf(content)).messages.map(({ text }) => text), ["Go"]) }, 5000, 7);
+  await areSoon({ small, images: async () => assert.deepEqual((await promptsOf(content)).messages.map(({ text }) => text), ["Go"]) }, (usual) => Math.max(5000, 7 * usual));
 });
 
 test("only time, kind and text leave the shell", async () => {

@@ -614,7 +614,7 @@ test("huge lines are read in full, and soon", async () => {
     const { main: result, agents } = await collector().collect("t1c");
     assert.deepEqual(result, { first: START + 1000, last: START + 4000, models: { "claude-a": tokens(5) }, tool: { name: "Write", file: "a.js" }, ...silent, reply: reply(5) });
     assert.equal(agents[0].task, 'Say "hi\\" and \\\\');
-  } }, 5000, 7);
+  } }, (usual) => Math.max(5000, 7 * usual));
 });
 
 test("long runs of numbers and backslashes don't slow it down", async () => {
@@ -624,6 +624,6 @@ test("long runs of numbers and backslashes don't slow it down", async () => {
     const { main: result } = await collector().collect("t1c");
     assert.deepEqual(result, { first: START + 1000, last: START + 2000, models: { "claude-a": tokens(5) }, tool: { name: "Write", file: "a.js" }, ...silent, reply: reply(5) }, name);
   };
-  await areSoon({ small, numbers: see("numbers", Array(5e5).fill(1)), backslashes: see("backslashes", "\\".repeat(5e5)) }, 5000, 7);
+  await areSoon({ small, numbers: see("numbers", Array(5e5).fill(1)), backslashes: see("backslashes", "\\".repeat(5e5)) }, (usual) => Math.max(5000, 7 * usual));
 });
 

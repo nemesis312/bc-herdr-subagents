@@ -13,8 +13,8 @@ export async function timesOf(cases) {
   }
   return best;
 }
-/** Checks that none of those takes longer than `least` ms or, on a slow computer, than `most` times what `small` takes. */
-export async function areSoon({ small, ...cases }, least, most) {
+/** Checks that each of those takes less than `limit` says, which gets how long `small` takes. */
+export async function areSoon({ small, ...cases }, limit) {
   const { small: usual, ...best } = await timesOf({ small, ...cases });
-  for (const [name, ms] of Object.entries(best)) assert.ok(ms < Math.max(least, most * usual), `${name}: ${ms} ms, and ${usual} ms for a small one`);
+  for (const [name, ms] of Object.entries(best)) assert.ok(ms < limit(usual), `${name}: ${ms} ms, and ${usual} ms for a small one`);
 }
