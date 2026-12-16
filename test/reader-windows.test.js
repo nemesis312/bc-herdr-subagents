@@ -2,8 +2,8 @@
 // reader must do is in collect.test.js, branches.test.js and lines.test.js. Those marked "real" need Windows.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { hostname, userInfo } from "node:os";
+import { appendFileSync, closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -554,6 +554,58 @@ test("real: a drive that is a shared folder is looked up apart", { skip: real.sk
     assert.match(await apart(`${NEW}/subagents/agent-a1.jsonl`), /\t0\tmain\n$/);
     assert.match(await apart(`${NEW}.jsonl`), /\t0\tmain\n$/);
   } finally { execFileSync("net", ["use", "Q:", "/delete", "/y"], { stdio: "ignore" }); }
+});
+
+// Windows itself can follow all of these, so a reader that did would say "main". They use the folder that Windows shares
+// of each drive with administrators, and other names of the drive, so only in CI.
+const inCI = { skip: real.skip || (!process.env.CI && "only in CI") };
+const volumeOf = (path) => execFileSync("mountvol", [path.slice(0, 3), "/L"], { encoding: "utf8" }).trim(); // \\?\Volume{...}\
+const sharedAs = (path) => `\\\\localhost\\${path[0]}$${path.slice(2)}`;
+
+test("real: a junction doesn't hide where it leads", inCI, async () => {
+  const one = repo("one", "main"), wt = join(home, "wt");
+  mkdirSync(wt);
+  symlinkSync(sharedAs(one), join(home, "away"), "dir");
+  const hidden = {
+    "a link to another computer": join(home, "away"),
+    "a folder of a disk by its number": volumeOf(one) + one.slice(3),
+    "a folder by Windows' inner name": `\\\\?\\GLOBALROOT\\GLOBAL??\\${one}`,
+  };
+  for (const [i, [name, to]] of Object.entries(hidden).entries()) {
+    const junction = join(home, `hidden${i}`);
+    symlinkSync(to, junction, "junction");
+    assert.equal(readFileSync(join(junction, ".git/HEAD"), "utf8"), "ref: refs/heads/main\n", `${name}: Windows follows it`);
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(junction, ".git")}\n`);
+    assert.deepEqual((await look(one, wt)).rows, [["0", "main"], ["0", ""]], name);
+    // The working folder itself may be there, as the agent already is.
+    assert.deepEqual((await look(one, junction)).rows, [["0", "main"], ["6", ""]], `${name}: a working folder`);
+  }
+});
+
+test("real: in a working folder on the network, a repo's junction isn't followed", inCI, async () => {
+  const one = repo("one", "main"), wt = join(home, "wt");
+  symlinkSync(one, join(home, "to-one"), "junction");
+  mkdirSync(wt);
+  for (const [name, branch] of [["one", "main"], ["to-one", ""]]) {
+    const to = sharedAs(join(home, name, ".git"));
+    assert.equal(readFileSync(join(to, "HEAD"), "utf8"), "ref: refs/heads/main\n", `${name}: Windows follows it`);
+    writeFileSync(join(wt, ".git"), `gitdir: ${to}\n`);
+    await look(one, sharedAs(wt));
+    const { stdout } = await run(home, "-Foreground", claude().pid, "-Branch", markOf(join(home, ".claude/projects", PROJECT, NEW, "subagents/agent-a1.jsonl")));
+    assert.ok(stdout.endsWith(`\t0\t${branch}\n`), name);
+  }
+});
+
+test("real: a whole disk in a folder is like any other folder", inCI, async () => {
+  // Not in the test's own folder, which is deleted with all that is in it.
+  const one = repo("one", "main"), wt = join(home, "wt"), disk = mkdtempSync(join(tmpdir(), "subagents-disk-"));
+  mkdirSync(wt);
+  execFileSync("mountvol", [disk, volumeOf(one)]);
+  try {
+    const there = join(disk, one.slice(3));
+    writeFileSync(join(wt, ".git"), `gitdir: ${join(there, ".git")}\n`);
+    assert.deepEqual((await look(there, wt)).rows, [["0", "main"], ["0", "main"]]);
+  } finally { execFileSync("mountvol", [disk, "/D"]); }
 });
 
 // --- Whether it can run, and what comes out. With each Windows policy: windows/policies.js.

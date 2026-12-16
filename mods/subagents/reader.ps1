@@ -454,8 +454,10 @@ function Read-Link([string]$path) {
       if ([IO.File]::GetAttributes((Get-LongPath $path)).HasFlag([IO.FileAttributes]::ReparsePoint)) {
         $info = [IO.DirectoryInfo]::new((Get-LongPath $path))
         $type = $info.LinkType; $target = [string]@($info.Target)[0]
-        # A junction can also be where another disk of this PC is mounted, which has no path. Files in the cloud aren't links.
+        # A junction can also be where a whole disk of this PC is mounted, which counts as a folder. One that leads anywhere
+        # else without a usual path can't be followed here, so it's closed. Files in the cloud aren't links.
         if ($type -eq 'SymbolicLink' -or ($type -eq 'Junction' -and $target -match '^([A-Z]:[\\/]|UNC\\|[\\/]{2})')) { $links[$path] = $type, $target }
+        elseif ($type -eq 'Junction' -and $target -notmatch '^Volume\{[0-9a-f-]+\}\\\z') { $links[$path] = , 'closed' }
       }
     } catch { $links[$path] = , $(if (Test-Gone $_) { 'gone' } else { 'closed' }) }
   }
@@ -480,7 +482,7 @@ function Find-Allowed([string]$path, [string]$from) {
     if ($share-- -gt 0 -or "$from\".StartsWith("$at\", [StringComparison]::OrdinalIgnoreCase)) { continue }
     $type = @(Read-Link $at)[0]
     if ($type -eq 'gone') { break }
-    if ($type -in 'SymbolicLink', 'closed') { return } # The other computer itself follows a junction.
+    if ($type) { return } # Also a junction, as there can be another link behind it.
   }
   $path
 }
