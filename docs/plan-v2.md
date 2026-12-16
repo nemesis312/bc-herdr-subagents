@@ -171,7 +171,7 @@ Points are in brackets. Total: 23.
 - [x] Two sessions at once, and the light theme. Both were left over from v1.
 - [x] Left open for 30 minutes with no errors in `herdr-app status`.
 
-Seen live: when an agent ends without changing its worktree, Claude Code deletes that worktree and its name from the agent's metadata. The box then keeps the branch, without "worktree".
+Seen live: when an agent ends without changing its worktree, Claude Code deletes that worktree and its name from the agent's metadata. The box then keeps the branch, without "worktree". Fixed [later](plan-windows.md#7-live-check-on-the-pc-3).
 
 ## Order
 

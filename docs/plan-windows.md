@@ -26,7 +26,8 @@ Claude Code inside WSL, which gets its own small release once it can be tested. 
 | Nothing else can be counted on | The PC has no PowerShell 7, Git or `sh` |
 | Windows refuses script files unless told otherwise | That is its default on home PCs. A program can allow them for one run, and a company's policy still wins |
 | Windows reports changes to transcripts | 13 changes seen in 20 seconds |
-| Session and agent files look the same | Same fields as on the Mac, except that the agents seen had no `finished` or `worktreeBranch` yet |
+| Session and agent files look the same | Same fields as on the Mac, except that the first agents seen had no `finished` or `worktreeBranch` yet |
+| An agent's worktree can be removed when it ends | If it changed no files. Claude Code then writes the agent's `meta.json` anew, with `worktreeCleanlyRemoved` and without `worktreeBranch`. Seen on the PC, and in 2 files on a Mac. Neither those files nor the agents' transcripts have the branch any more |
 | `pidDomain` holds the computer's name | It is `win32:` and the name. The mod doesn't need it, so it never reads it |
 | Reading whole transcripts is fast enough | Measured on the PC with made-up data, counting PowerShell's start and 300 agents: 20 MB took 421 to 489 ms and 75 MB took 728 ms. PowerShell's start is about 155 ms of that, and the agents' small files about 85 |
 | The finished reader's refreshes are as fast as what was measured | On GitHub's 4 processors, with 300 agents, start included: 0.9 s when a 20 MB transcript changed, 1.3 s for 75 MB and 0.6 s when nothing did. On the same kind of machine the first measurement took 1.1 and 1.6 s, about twice as long as on the PC. The first load, which also reads the agents' transcripts and asks whether scripts are allowed, takes 1.3 to 1.6 s and 1.6 to 2.1 s |
@@ -35,7 +36,7 @@ Claude Code inside WSL, which gets its own small release once it can be tested. 
 | Installing the plugin needs Git | Found on the PC. Without it, `claude plugin install` stops with "Failed to clone marketplace repository: Command 'git' not found" |
 | Calling a PowerShell function is slow | Some tenths of a millisecond each on GitHub's machine. Doing the work inside the loops made the refreshes up to 4 times as fast |
 
-Not known yet: the reader's own speed on the PC, and on slower ones (this one has 32 processors). On one like GitHub's, a refresh passes 0.5 s. Also worktrees on Windows, and how antivirus programs other than Windows Security react to the reader. And what `procStart` looks like on Windows: Claude Code's program doesn't show it, so the reader compares `startedAt` with the time the process started.
+Not known yet: how long the reader itself takes on the PC, and on slower ones (this one has 32 processors). On one like GitHub's, a refresh passes 0.5 s. Also how antivirus programs other than Windows Security react to the reader. And what `procStart` looks like on Windows: Claude Code's program doesn't show it, so the reader compares `startedAt` with the time the process started.
 
 ## How it works
 
@@ -126,23 +127,30 @@ Links to another computer are tested with a shared folder of the same PC, which 
 
 ### 7. Live check on the PC [3]
 
-The user tried the version `9d91b45` with Windows 11 Home, Windows PowerShell 5.1, Claude Code 2.1.345 and herdr-core 0.1.23. Where only a part of a box was seen, it stays open and says which. What changed after that version hasn't been tried there.
+The user tried the version `9d91b45` with Windows 11 Home, Windows PowerShell 5.1, Claude Code 2.1.345 and herdr-core 0.1.23. Where only a part of a box was seen, it stays open and says which.
 
-- [ ] Agents, model, effort, context and branch match Claude Code's own output, with an agent in a worktree and one that finished.
-  Seen: all of them matched, with two agents that changed to Done. Not seen: an agent in a worktree.
-- [ ] Two Claude tabs, the light and the dark theme, and Copy.
-  Seen: each tab showed its own session, and both themes looked right. Not noted: Copy.
+On 2026-12-16 the final check was done on the PC (Windows 11 Home 10.0.26300, the rest as above), with the version `95d02c1`. All six of its steps passed, with one bug found, in the first box below. The repo's tests weren't run on that PC, only on GitHub's Windows.
+
+- [x] Agents, model, effort, context and branch match Claude Code's own output, with an agent in a worktree and one that finished.
+  The agent in a worktree showed its branch and "worktree" while it ran. Bug: when it ended without changes, the box dropped "worktree" and kept the branch.
+- [ ] The fix for that bug, in a real session: "worktree" stays when the agent ends, and after reopening the panel the box says "worktree" without the branch.
+  Not checked live, neither on the PC nor on the Mac. Only the automated tests cover it, and those of the real `reader.ps1` run on GitHub's Windows.
+- [x] Two Claude tabs, the light and the dark theme, and Copy.
+  In the final check, a person looked at the light theme, and the dark one was seen in screenshots.
 - [x] `Ctrl+Shift+A` opens and closes it.
 - [ ] Installing it with the recipe's steps and the real download, without Node or Git.
-  Seen: it was installed with a real download of that exact version. Not seen: the README's own two steps as they are written, and removing it.
-- [ ] With `reader.ps1` marked as downloaded, the steps in the panel can be followed as they are written, and then it works.
+  Seen: it was installed with a real download of that exact version. With `95d02c1` it was updated through a PowerShell block, run from Claude Code's PowerShell tool: the files matched the commit, and `herdr-app check` passed. Not tried: the README's own two steps as they are written, a normal PowerShell window, and removing it.
+- [x] With `reader.ps1` marked as downloaded, the steps in the panel can be followed as they are written, and then it works.
+  A person followed the four steps, with Copy. The mark was gone afterwards.
 - [ ] The plugin installs, saves and uninstalls, and Plan limits shows its numbers.
-  Seen: it was installed, after installing Git, and the panel showed its numbers. Not seen: uninstalling it.
+  Seen: it was installed, after installing Git, and the panel showed its numbers. Not tried: uninstalling it.
 - [x] No console windows flash, and Windows Security doesn't complain.
 - [ ] The first change after a pause shows within 3 s in a real session, one during constant work within about 6 s, and with Claude idle PowerShell runs at most once a minute.
-  Seen: two agents appeared within about 3 s, with the rest of 1 s that the version had. Not seen: the new rest of 5 s, and how often it runs with Claude idle.
-- [ ] Left open for 30 minutes with no errors in `herdr-app status`.
+  Seen with `95d02c1`: new agents appeared in under 1 s, the first tool within about 5.7 s, and Done within about 5.4 s and 0.6 s. While idle, the reader started about once a minute. None of the 46 starts in 32 minutes had the user name in its log entry. Not seen: changes during constant work, and that it is never more than once a minute: the 46 starts weren't split into idle and busy times.
+- [x] Left open for 30 minutes with no errors in Herdr.
+  From 08:33 to 09:05, mostly idle. Not tried: 30 minutes of constant work, and how fast that fills Windows' log.
 - [ ] On the Mac, a quick look shows that nothing changed, except for "Loading…" in a first load that doesn't fit in one run.
+  Seen: `95d02c1` was installed with `npm run install-mods`, and the user says it works. Not noted: a comparison with the version before, and "Loading…".
 
 ## Order
 

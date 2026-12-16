@@ -21,15 +21,22 @@ It was built against Herdr 0.1.21 and Claude Code 2.1.346.
 
 ### What was checked on Windows
 
-On a PC with Windows 11 Home, Windows PowerShell 5.1, Claude Code 2.1.345 and herdr-core 0.1.23, with the version `9d91b45` of this mod:
+On a PC with Windows 11 Home, Windows PowerShell 5.1, Claude Code 2.1.345 and herdr-core 0.1.23. First with the version `9d91b45` of this mod:
 
 - The panel was installed with a real download of that exact version. The shortcut opened and closed it.
-- Two subagents appeared within about 3 seconds, and changed to Done. Model, effort, context and branch matched Claude Code.
-- Two tabs each showed their own session. The light and the dark theme looked right.
-- No console windows flashed, and Windows Security stayed quiet.
+- Windows Security stayed quiet.
 - The plan limits plugin was installed, after installing Git, and the panel showed its numbers.
 
-Not tried on a real PC yet: the two steps of [Windows without Node.js](#windows-without-nodejs) as they are written here, removing the panel or the plugin, a file that Windows marked as downloaded, an agent in a worktree, 30 minutes of constant use, how often it reads while Claude is idle, and everything that changed after that version, such as how often it reads while Claude works.
+Then with the version `95d02c1`:
+
+- The panel was updated with a PowerShell block, run from Claude Code's PowerShell tool and not in a normal window. The files matched that version.
+- It was tried with two subagents and two tabs. New agents appeared in under 1 second, the first tool within about 5.7 seconds, and Done within about 5.4 seconds for one and 0.6 for the other. The numbers matched Claude Code.
+- An agent in its own worktree showed its branch and "worktree" while it ran. When it ended without changes, "worktree" disappeared. That has been fixed since, but the fix hasn't been tried on a real PC or Mac yet.
+- With `reader.ps1` marked as downloaded, the panel showed its message. A person followed the four steps, with Copy, and it worked again.
+- It was open for about 30 minutes without errors in Herdr, with Claude idle most of the time. It read about once a minute while idle, and none of the 46 starts in Windows' log had the user's name.
+- The light and the dark theme looked right, and no console windows flashed.
+
+Not tried on a real PC yet: the two steps of [Windows without Node.js](#windows-without-nodejs) as they are written here, installing in a normal PowerShell window, removing the panel or the plugin, 30 minutes of constant work, and the fix above. The mod's own tests haven't run on that PC either, only on GitHub's Windows computers.
 
 ## Install
 
