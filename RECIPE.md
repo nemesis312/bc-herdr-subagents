@@ -1,6 +1,6 @@
 # Subagents
 
-A panel beside the terminal that shows the subagents of the Claude Code session in the current tab: which ones are running, who called whom, and what each one is doing. Every agent has a box with its task, status, model, effort, context and git branch, and a line from its caller. Below are how much of the plan's 5-hour and weekly limits is used, and the output tokens of each model, split by agent. It is for macOS and for Claude Code only.
+A panel beside the terminal that shows the subagents of the Claude Code session in the current tab: which ones are running, who called whom, and what each one is doing. Every agent has a box with its task, status, model, effort, context and git branch, and a line from its caller. Below are how much of the plan's 5-hour and weekly limits is used, and the output tokens of each model, split by agent. It is for macOS and Windows, and for Claude Code only.
 
 ![Subagents](preview.png)
 
@@ -32,7 +32,7 @@ Names in both bar sections take 30% of the width, from 92 to 140px.
 
 ## How it behaves
 
-**Opening.** `Cmd+Shift+A`, or "Show subagents" in the command palette, opens the panel to the right of the terminal. The same again closes it. The keyboard stays where it was; if it was on the panel being closed, it goes to the terminal. A tab has at most one panel.
+**Opening.** `Cmd+Shift+A` on macOS, `Ctrl+Shift+A` on Windows, or "Show subagents" in the command palette, opens the panel to the right of the terminal. The same again closes it. The keyboard stays where it was; if it was on the panel being closed, it goes to the terminal. A tab has at most one panel.
 
 **Which session.** The Claude in this tab that has the keyboard, else the last one shown, else the first.
 
@@ -67,6 +67,9 @@ The main session is "Working", with its current tool, while Claude Code says it 
 - "No Claude Code session in this tab."
 - "This Claude runs on another machine, which isn't supported yet."
 - "Can't read this session."
+- On Windows, when Herdr works inside WSL: "The subagents panel doesn't support WSL yet." Nothing is run then. Plan limits and settings work.
+- On a PC whose policy forbids script files: "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files."
+- When Windows marked `reader.ps1` as downloaded: "Windows blocked one of this panel's files because it was downloaded. To allow only that file:", four numbered steps to unblock it, and the mod's folder with a Copy button.
 
 **Plan limits states:**
 
@@ -85,9 +88,32 @@ A window missing from the reading has no bar. Used is rounded, and remaining is 
 
 ## Built from
 
-To add these files as they are, copy `mods/subagents` to `~/.config/herdr-app/mods/` and merge `keys.json`. Nothing else is needed. The repo's npm installer does the same two things.
+To add these files as they are, copy `mods/subagents` to `~/.config/herdr-app/mods/` and merge `keys.json`. Nothing else is needed. The repo's npm installer does the same two things, but adds only its own system's key.
 
-`keys.json` has one key, in `global`: `"cmd-shift-a": "mod.open:subagents"`.
+`keys.json` has two keys in `global`, both `"mod.open:subagents"`: `cmd-shift-a` for macOS and `ctrl-shift-a` for Windows. Herdr has one file for every system, and neither key does anything on the other one. Ask before replacing a key the person already uses.
+
+**On Windows,** Node and Git aren't needed. Copy every file of `mods/subagents`, also `reader.ps1`: without it the panel can't read anything. Download with a program, not with a browser, as Windows marks what a browser downloads and then refuses to run that script. In PowerShell:
+
+```powershell
+$repo = Join-Path $env:TEMP "bc-herdr-subagents"
+$mods = Join-Path $env:USERPROFILE ".config\herdr-app\mods"
+New-Item -ItemType Directory -Force $repo | Out-Null
+curl.exe -fsSL "https://github.com/nemesis312/bc-herdr-subagents/archive/refs/heads/main.tar.gz" -o "$repo\repo.tar.gz"
+tar.exe -xzf "$repo\repo.tar.gz" -C $repo --strip-components 1
+Copy-Item -Recurse -Force "$repo\mods\subagents" $mods
+Get-Item "$mods\subagents\reader.ps1" -Stream Zone.Identifier -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $repo
+```
+
+Read the files before the copy. Herdr must have been opened once, so that its `mods` folder is there. If the folder `subagents` is already in it and isn't this mod, ask first.
+
+The `Get-Item` line should print nothing. If it prints something, the script is marked as downloaded. Once the person agrees, remove the mark from that one file, and change no policy:
+
+```powershell
+Unblock-File -LiteralPath (Join-Path $env:USERPROFILE ".config\herdr-app\mods\subagents\reader.ps1")
+```
+
+Then copy `keys.json` in the same folder as `mods` to a backup, and add the line `"ctrl-shift-a": "mod.open:subagents",` as the first one in `global`. Use your own tool for editing files, not `Set-Content` or `Out-File`: PowerShell 5.1 adds an invisible mark at the start, and Herdr then can't read the file and goes back to its default keys. At the end, run `herdr-app check` with the path of the new folder.
 
 One mod, no layout and no other mods. `mod.json` has `"place": "none"`, the palette entry, and a frameless overlay window of 1 by 1. That overlay is the toggle: `mod.open` starts the mod with `props().overlay`, and `init` runs the commands below and closes the overlay. The panel is the same mod in a pane, with props `{ tab }`.
 
@@ -98,6 +124,9 @@ One mod, no layout and no other mods. `mod.json` has `"place": "none"`, the pale
 | `session.js` | Remembers each terminal's data, selection and open done boxes |
 | `collect.js` | Runs the scripts, parses their rows, and reads only what changed |
 | `script.js` | The three shell scripts, as text: list the files, read transcripts, find a branch |
+| `reader-mac.js` | Runs those on macOS |
+| `reader-windows.js`, `reader.ps1` | The same on Windows: one PowerShell 5.1 script, and what runs it |
+| `watch.js` | Decides when to read on Windows, where each read starts PowerShell |
 | `branches.js` | Decides when to look up each agent's branch |
 | `model.js` | The tree, statuses, folding and token totals |
 | `place.js` | Positions boxes and lines, and decides what scrolls |
@@ -135,7 +164,8 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 **Tell the person before adding it:**
 
-- **It runs programs:** `/bin/sh` with the macOS tools listed above, only to read.
+- **It runs programs:** `/bin/sh` with the macOS tools listed above, only to read. On Windows, PowerShell 5.1 with `reader.ps1`, allowed for that run only. It changes no policy, and if the person or their company chose to forbid scripts, it doesn't run.
+- **On Windows, PowerShell's event log gets several entries each time it starts,** with its command line. Those have only numbers: process numbers, times and sizes. No folders, names or IDs.
 - **It reads files outside its folder:** Claude Code's session list, transcripts, agent metadata and the plugin's file, all in `~/.claude`. To find branches, it also reads `.git` and `HEAD` in the working folders of the main session and of active agents, or in a folder above them. If `.git` is a file, it follows the folder that file names.
 - **It looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell.
 - **It writes nothing in any of those places and makes no network requests.** Herdr keeps the section settings in its own shared state.
@@ -144,7 +174,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 **What it assumes:**
 
-- macOS, and Claude Code's default folder, `~/.claude`.
+- macOS, or Windows 10 or 11 with Claude Code installed directly and not inside WSL. Claude Code's default folder, `~/.claude`.
 - Built against Herdr 0.1.21 and Claude Code 2.1.346. Claude Code doesn't document these files, so an update can break it.
 - The mod is called `subagents`. To rename it, also change `PANEL` in `tabs.js`, the `mods/subagents/` icon paths in `chart.js`, `plan.js`, `settings.js` and `head.js`, the palette entry in `mod.json`, and the key.
 
@@ -182,7 +212,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 ## Done when
 
 - `herdr-app check mods/subagents` passes, run from the folder that holds `mods`, and `herdr-app status` shows no errors with the panel open.
-- `Cmd+Shift+A` opens one panel to the right of the terminal, and typing still goes to the terminal. Pressing it again closes it. The palette entry does the same.
+- `Cmd+Shift+A`, or `Ctrl+Shift+A` on Windows, opens one panel to the right of the terminal, and typing still goes to the terminal. Pressing it again closes it. The palette entry does the same.
 - In a tab without Claude, Agents says "No Claude Code session in this tab." and the settings still open.
 - When Claude starts two subagents, two boxes appear with dashed lines and pulsing dots. When one finishes, its line is solid and its status says "Done in" and a time.
 - Clicking a box puts the halo on it and changes the details. Clicking a done box shows the agents in it, and "Fold done" hides them again.

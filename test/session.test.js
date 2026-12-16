@@ -38,3 +38,15 @@ test("the selection and the open boxes last as long as the session", () => {
   session.take(ok("b"));
   assert.deepEqual(state(), ["main", [], null, true]);
 });
+
+test("each reason why Windows can't read a session has its words, and the rest say the same as ever", () => {
+  const CANT_READ = "Can't read this session.";
+  assert.equal(new Sessions(() => "wsl").get("t5").message, "The subagents panel doesn't support WSL yet.");
+  for (const [problem, said] of [["forbidden", /^This PC doesn't allow PowerShell scripts/], ["marked", /^Windows blocked one of this panel's files/], ["failed", CANT_READ], [null, CANT_READ], [undefined, CANT_READ]]) {
+    const session = new Sessions(() => ({ problem })).get("t5");
+    session.take({ state: "unreadable" });
+    assert.match(session.message, typeof said === "string" ? new RegExp(`^${said}$`) : said);
+    session.take(ok("a"));
+    assert.equal(session.message, null);
+  }
+});

@@ -16,7 +16,7 @@ export function plan({ message, command, copied, rows = [], note = "", hint }, w
       .children(rows.map((row) => bar(row, width, t)))
       .when(Boolean(message), (el) => el.child(say(message)))
       .when(Boolean(hint), (el) => el.child(say(hint).when(rows.length > 0, (el) => el.pt(0).pb(6).text_size(12).line_height("16px"))))
-      .when(Boolean(command), (el) => el.child(commandBox(command, copied, width >= BESIDE, t, font, onCopy))));
+      .when(Boolean(command), (el) => el.child(copyBox("copy-install", command, copied, width, t, font, onCopy))));
 }
 
 function bar({ name, used, warn, left, right }, width, t) {
@@ -36,8 +36,11 @@ function bar({ name, used, warn, left, right }, width, t) {
       .when(Boolean(right), (el) => el.child(div().child(right))));
 }
 
-/** The command wraps between words only, so that no option is split. */
-const commandBox = (command, copied, beside, t, font, onCopy) => (beside ? h_flex().items_start() : v_flex().items_end()).gap(8).mt(8).p(8).rounded(6).bg(t.chrome)
-  .child(h_flex().when(beside, (el) => el.flex_1().min_w(0)).when(!beside, (el) => el.w_full()).flex_wrap().gap_x(7).px(2).py(3)
-    .font_family(font).text_size(12).line_height("18px").children(command.split(" ").map((word) => div().max_w_full().child(word))))
-  .child(textButton("copy-install", copied ? "Copied" : "Copy", t, (_event, cx) => onCopy(command, cx)));
+/** Something to paste elsewhere, such as a command. It wraps between words only, so that no option is split. */
+export function copyBox(id, command, copied, width, t, font, onCopy) {
+  const beside = width >= BESIDE;
+  return (beside ? h_flex().items_start() : v_flex().items_end()).gap(8).mt(8).p(8).rounded(6).bg(t.chrome)
+    .child(h_flex().when(beside, (el) => el.flex_1().min_w(0)).when(!beside, (el) => el.w_full()).flex_wrap().gap_x(7).px(2).py(3)
+      .font_family(font).text_size(12).line_height("18px").children(command.split(" ").map((word) => div().max_w_full().child(word))))
+    .child(textButton(id, copied ? "Copied" : "Copy", t, (_event, cx) => onCopy(command, cx)));
+}

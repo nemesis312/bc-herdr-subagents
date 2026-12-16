@@ -31,10 +31,10 @@ export const PathBuilder = { stroke: div };
 globalThis.window = { paint_path: div };
 
 // herdr
-let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, wsl, runs, watches, check;
+let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, wsl, runs, watches, check, userHome;
 const open = new Set(); // The panels on screen.
 const redrawAll = () => { for (const panel of open) panel.dirty = true; };
-export const checking = () => false, closeOverlay = () => {}, run = () => {}, home = () => "/home/me", props = () => ({ tab: "s1" });
+export const checking = () => false, closeOverlay = () => {}, run = () => {}, home = () => userHome, props = () => ({ tab: "s1" });
 const onWindows = (what) => assert.ok(system === "windows" && !wsl, `${what} is only for Windows without WSL`);
 /** Nothing runs here unless a test says what it gives. */
 export const exec = (command, args, options) => {
@@ -155,7 +155,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
   });
   beforeEach(() => {
     [saved, zoom, claude, now, limitsFile, reads, visible, tabInFront] = [{}, 1, true, START, null, [], true, "s1"];
-    [system, wsl, runs, watches, check] = ["macos", undefined, [], new Set(), "failed"];
+    [system, wsl, runs, watches, check, userHome] = ["macos", undefined, [], new Set(), "failed", "/home/me"];
     open.clear();
   });
 
@@ -468,10 +468,42 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     const one = await onWindows();
     await one.pass(120000);
     assert.deepEqual([runs.length, watches.size, one.view.view.agents.problem], [0, 0, "wsl"]);
-    assert.ok(has(one, "Can't read this session."));
+    assert.ok(has(one, "The subagents panel doesn't support WSL yet."));
+  });
+
+  test("Windows: with WSL, the plan limits and the settings still work", async () => {
+    [wsl, limitsFile] = ["Ubuntu", reading()];
+    const one = await onWindows();
+    await one.pass(3000);
+    assert.ok(reads.length && reads.every((path) => path === `/home/me/${FILE}`), "Herdr's home is the one in WSL");
+    assert.ok(has(one, "62% used"));
+    one.click("settings");
+    one.click("switch-agents");
+    assert.ok(!has(one, "WSL") && has(one, "62% used"));
+    assert.deepEqual([saved["subagents.sections"][0], runs.length], [{ id: "agents", on: false }, 0]);
+  });
+
+  test("Windows: what to do when a file is marked as downloaded, without showing who the person is", async () => {
+    [check, userHome] = ["marked", "C:\\Users\\me"];
+    const one = await onWindows(), folder = "%USERPROFILE%\\.config\\herdr-app\\mods\\subagents";
+    assert.deepEqual([one.view.session.problem, runs.length], ["marked", 0], "the script isn't even started");
+    const said = ["Windows blocked one of this panel's files because it was downloaded. To allow only that file:",
+      "1.Press Windows+R, paste this folder and press Enter:", folder, "Copy",
+      "2.Right-click the file reader or reader.ps1 (not reader-mac or reader-windows) and choose Properties.",
+      "3.At the bottom of the General tab, tick Unblock and choose OK.", "4.Close this panel and open it again."];
+    assert.ok(has(one, said.join("")), text(one.root));
+    one.click("copy-folder");
+    assert.deepEqual([one.copied, text(find(one.root, "copy-folder")), text(find(one.root, "copy-install"))], [[folder], "Copied", "Copy"]);
+    one.click("copy-install");
+    assert.deepEqual([text(find(one.root, "copy-folder")), text(find(one.root, "copy-install"))], ["Copy", "Copied"], "the clipboard has only one");
+    one.view.close(one.cx);
+    userHome = "D:\\elsewhere";
+    const other = await onWindows();
+    assert.ok(has(other, "Enter:C:\\Users\\me\\.config\\herdr-app\\mods\\subagentsCopy"), "Herdr's folder isn't in the person's");
   });
 
   test("Windows: why the script can't run reaches what is drawn", async () => {
+    const MESSAGES = { forbidden: "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files.", marked: "To allow only that file:", failed: "Can't read this session." };
     for (const problem of ["forbidden", "marked", "failed"]) {
       runs = [];
       const one = await onWindows();
@@ -480,6 +512,9 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
       answer(`${problem}\r\n`);
       await one.pass(500);
       assert.deepEqual([runs.length, one.view.view.agents.problem], [2, problem]);
+      assert.deepEqual(Object.keys(MESSAGES).filter((each) => has(one, MESSAGES[each])), [problem]);
+      assert.equal(Boolean(find(one.root, "copy-folder")), problem === "marked", "only that one has steps");
+      assert.ok(has(one, "Plan limits") && has(one, "Model usage"));
       await one.pass(3000);
       if (problem !== "failed") { // It asks again before it starts the script.
         assert.equal(runs.at(-1).args.at(-1), WHY);

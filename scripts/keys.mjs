@@ -1,5 +1,8 @@
 // Adds a shortcut to the contents of keys.json, unless something already uses that key.
 
+/** Each system's own, as in the gallery's keys.json, which has both. */
+export const keyFor = (platform) => (platform === "darwin" ? "cmd-shift-a" : "ctrl-shift-a");
+
 const same = (key) => key.toLowerCase().split("-").sort().join("-"); // Modifiers can come in any order.
 
 /** `keys` is the new contents, or null when there is nothing to write. `taken` says what else uses the key. */

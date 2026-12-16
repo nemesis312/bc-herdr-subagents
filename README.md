@@ -30,13 +30,13 @@ There are no packages to install first, and Herdr doesn't need a restart.
 The installer changes two things in `~/.config/herdr-app`:
 
 1. Copies the mod to `mods/subagents`.
-2. Saves a backup of `keys.json`, then adds `cmd-shift-a` to it. If you already use that key, it is left alone and the installer says so.
+2. Saves a backup of `keys.json`, then adds `cmd-shift-a` to it, or `ctrl-shift-a` on Windows. If you already use that key, it is left alone and the installer says so.
 
 Once `keys.json` has been edited, Herdr no longer adds new default shortcuts to it.
 
 ## Use
 
-Press `Cmd+Shift+A`, or choose "Show subagents" in the command palette. The panel opens beside the terminal and the keyboard stays where it was. Do the same again to close it. Each tab has at most one panel.
+Press `Cmd+Shift+A` (`Ctrl+Shift+A` on Windows), or choose "Show subagents" in the command palette. The panel opens beside the terminal and the keyboard stays where it was. Do the same again to close it. Each tab has at most one panel.
 
 - Click a box for its caller, model, tokens and current tool.
 - Each caller shows its working agents, plus up to 3 that finished in the last 5 minutes. The rest, also stopped ones, go into a "✓ 12 done" box: click it to open it, and **Fold done** at the top to close it.
@@ -169,7 +169,7 @@ To update the plugin, see [Plan limits plugin](#plan-limits-plugin).
 ## Uninstall
 
 1. Close the panel in every tab.
-2. Remove the `cmd-shift-a` line from `~/.config/herdr-app/keys.json`. The installer left backups next to it, named `keys.json.before-subagents-<time>`: delete them if you don't need them.
+2. Remove the `cmd-shift-a` line, or `ctrl-shift-a` on Windows, from `~/.config/herdr-app/keys.json`. The installer left backups next to it, named `keys.json.before-subagents-<time>`: delete them if you don't need them.
 3. Delete `~/.config/herdr-app/mods/subagents`.
 4. Optional: with Herdr closed, remove the `subagents.sections` entry from `~/.config/herdr-app/shared.json`. It holds your section settings. Leaving it is harmless.
 5. If you installed the plugin, uninstall it as shown in [Plan limits plugin](#plan-limits-plugin).

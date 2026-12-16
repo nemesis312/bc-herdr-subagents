@@ -8,14 +8,14 @@ import { chart, details } from "./chart.js";
 import { Collector } from "./collect.js";
 import { head, textButton } from "./head.js";
 import { agentName, branchOf, initials, modelLabel, replyFacts, replyText, statusText, tokens, toolText } from "./labels.js";
-import { FILE, limits } from "./limits.js";
+import { FILE, INSTALL, limits } from "./limits.js";
 import { buildTree, foldTree, usageByModel } from "./model.js";
 import { place, scrollsWhole } from "./place.js";
-import { plan } from "./plan.js";
+import { copyBox, plan } from "./plan.js";
 import { MacReader } from "./reader-mac.js";
 import { WindowsReader } from "./reader-windows.js";
 import { readSections } from "./sections.js";
-import { Sessions } from "./session.js";
+import { STEPS, Sessions } from "./session.js";
 import { settingsButton, settingsList } from "./settings.js";
 import { findClaude, findTab, toggleSteps } from "./tabs.js";
 import { usage } from "./usage.js";
@@ -35,6 +35,11 @@ function newCollector(terminal) {
   const processes = () => processesOf(terminal, terminals());
   return new Pace({ processes, collector: new Collector({ reader: new WindowsReader({ exec, script: `${appHome()}/mods/subagents/reader.ps1`, pids: processes }) }) });
 }
+/** The mod's folder, as Windows' Run box takes it. Without the person's name where that is possible, as screens are shared. */
+function modFolder() {
+  const [at, user] = [`${appHome()}/mods/subagents`, `${home()}/`].map((path) => path.replaceAll("/", "\\"));
+  return at.toLowerCase().startsWith(user.toLowerCase()) ? `%USERPROFILE%\\${at.slice(user.length)}` : at;
+}
 const modelOf = (id) => (id ? modelLabel(id) : { name: "Model not known yet", family: null });
 
 export default class Subagents extends View {
@@ -53,7 +58,8 @@ export default class Subagents extends View {
       paces: () => [...this.sessions.all.values()].map(({ collector }) => collector).filter((each) => each instanceof Pace) });
     this.terminal = null; // Nothing looked up yet. Without a Claude it becomes undefined.
     this.session = { message: "Loading…", open: new Set() };
-    this.limits = { at: 0, reading: false, text: undefined, copied: null }; // `text` is what limits() takes, `copied` the last click on Copy.
+    this.limits = { at: 0, reading: false, text: undefined }; // `text` is what limits() takes.
+    this.copied = null; // The last click on a Copy button, as { command }.
     this.settingsOpen = false;
     this.above = this.below = 0; // The heights of what is drawn above and below the chart.
     if (checking()) return;
@@ -118,11 +124,11 @@ export default class Subagents extends View {
 
   copy(command, cx) {
     cx.write_to_clipboard(command);
-    const click = (this.limits.copied = {});
+    const click = (this.copied = { command });
     this.update(cx);
     cx.timer.after(REFRESH_MS, (cx) => {
-      if (this.limits.copied !== click) return; // A later click has its own time.
-      this.limits.copied = null;
+      if (this.copied !== click) return; // A later click has its own time.
+      this.copied = null;
       this.update(cx);
     });
   }
@@ -139,13 +145,13 @@ export default class Subagents extends View {
     const width = this.size.width / zoom, height = this.size.height / zoom;
     const sections = readSections(shared(SECTIONS)), isOn = (id) => sections.some((each) => each.id === id && each.on);
     // Sections that are off are left out, so they never cause a redraw.
-    const agents = isOn("agents") ? (data ? this.describe(data) : { message, problem }) : null;
+    const agents = isOn("agents") ? (data ? this.describe(data) : { message, problem, ...this.help(problem) }) : null;
     // Without a chart it always scrolls, which says nothing about the room for one.
     const was = Boolean(this.view?.agents?.tree) && this.view.whole;
     const view = {
       width, sections, agents,
       settingsOpen: this.settingsOpen,
-      limits: isOn("limits") ? { ...limits(this.limits.text, Date.now()), copied: Boolean(this.limits.copied) } : null,
+      limits: isOn("limits") ? { ...limits(this.limits.text, Date.now()), copied: this.copied?.command === INSTALL } : null,
       usage: isOn("usage") ? { bars: usageBars(data ? this.models(data) : [], width), none: data ? "No tokens yet" : "No tokens to show" } : null,
       whole: scrollsWhole(height, this.above + this.below, agents?.tree ? place(agents.tree, width).height : 0, was),
     };
@@ -154,6 +160,13 @@ export default class Subagents extends View {
     this.key = key;
     this.view = view;
     return true;
+  }
+
+  /** How to solve a problem that the person can. */
+  help(problem) {
+    if (!STEPS[problem]) return {};
+    const folder = modFolder();
+    return { steps: STEPS[problem], folder, copied: this.copied?.command === folder };
   }
 
   models(data) {
@@ -233,7 +246,7 @@ export default class Subagents extends View {
     const { agents, settingsOpen } = view, shown = view.sections.filter((each) => each.on).map((each) => each.id);
     const button = settingsButton(settingsOpen, t, (_event, cx) => this.toggleSettings(cx));
     const draw = {
-      agents: (last) => this.agentsHead(agents, t, last),
+      agents: (last) => this.agentsHead(agents, view.width, t, last),
       limits: (last) => plan(view.limits, view.width, t, settings().font_family ?? "JetBrains Mono", last, (command, cx) => this.copy(command, cx)),
       usage: (last) => usage(view.usage, t, last),
     };
@@ -254,8 +267,11 @@ export default class Subagents extends View {
   }
 
   /** The Agents section without its chart and details, which need their own place to scroll. */
-  agentsHead({ message, counts, canFold }, t, last) {
-    if (message) return v_flex().flex_none().pb(12).child(head("Agents", "", t, last)).child(div().px(12).py(4).text_color(t.dim).child(message));
+  agentsHead({ message, steps = [], folder, copied, counts, canFold }, width, t, last) {
+    if (message) return v_flex().flex_none().pb(12).child(head("Agents", "", t, last)).child(div().px(12).py(4).text_color(t.dim).child(message))
+      .children(steps.map((step, i) => v_flex().px(12).py(4)
+        .child(h_flex().items_start().gap(8).child(div().flex_none().text_color(t.muted).child(`${i + 1}.`)).child(div().flex_1().min_w(0).child(step)))
+        .when(i === 0, (el) => el.child(copyBox("copy-folder", folder, copied, width, t, settings().font_family ?? "JetBrains Mono", (command, cx) => this.copy(command, cx))))));
     return v_flex().flex_none().child(head("Agents", counts || "No subagents yet", t,
       [...(canFold ? [textButton("fold-done", "Fold done", t, (_event, cx) => this.foldDone(cx))] : []), ...last]));
   }

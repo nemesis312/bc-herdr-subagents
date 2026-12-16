@@ -1,6 +1,21 @@
 // What a panel remembers about each terminal it has shown. No Herdr imports, so Node can test it.
 
 const NO_CLAUDE = "No Claude Code session in this tab.", CANT_READ = "Can't read this session.";
+// Those of Windows that say more than that.
+const PROBLEMS = {
+  wsl: "The subagents panel doesn't support WSL yet.",
+  forbidden: "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files.",
+  marked: "Windows blocked one of this panel's files because it was downloaded. To allow only that file:",
+};
+/** What to do about a problem, for someone who doesn't write code. The mod's folder goes after the first one. */
+export const STEPS = {
+  marked: [
+    "Press Windows+R, paste this folder and press Enter:",
+    "Right-click the file reader or reader.ps1 (not reader-mac or reader-windows) and choose Properties.",
+    "At the bottom of the General tab, tick Unblock and choose OK.",
+    "Close this panel and open it again.",
+  ],
+};
 
 export class Session {
   /** `terminal` is undefined without a Claude in the tab. `newCollector()` is called for terminals on this machine only,
@@ -12,7 +27,7 @@ export class Session {
      *  nobody knows. While it has `data`, that is still good. */
     this.problem = typeof made === "string" ? made : null;
     this.collector = this.problem ? null : made;
-    this.message = remote ? "This Claude runs on another machine, which isn't supported yet." : this.problem ? CANT_READ : terminal ? "Loading…" : NO_CLAUDE;
+    this.message = remote ? "This Claude runs on another machine, which isn't supported yet." : this.problem ? PROBLEMS[this.problem] : terminal ? "Loading…" : NO_CLAUDE;
     this.data = null;
     this.readAt = 0;
     this.id = null; // Outlives `data`, so a session that can be read again keeps its selection.
@@ -29,7 +44,7 @@ export class Session {
     }
     this.data = result.session ? result : null;
     this.problem = this.collector?.problem ?? null;
-    this.message = result.state === "unreadable" ? CANT_READ : result.state === "none" ? NO_CLAUDE : null;
+    this.message = result.state === "unreadable" ? PROBLEMS[this.problem] ?? CANT_READ : result.state === "none" ? NO_CLAUDE : null;
   }
 }
 
