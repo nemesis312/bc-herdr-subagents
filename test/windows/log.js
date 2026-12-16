@@ -2,7 +2,7 @@
 // log, several times. It only prints, like speed.js, and it runs on its own, as it counts every entry of its time.
 //   node test/windows/log.js
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Collector } from "../../mods/subagents/collect.js";
@@ -16,6 +16,14 @@ const { pid, children: [claude], stop } = await startTerminal(1);
 // On GitHub's machines, which have no Claude Code, the files go where Claude Code's do. So the script gets the arguments it
 // has for a person, and has to find that folder itself. Anywhere else they go in a temporary folder, one more argument.
 const USUAL = Boolean(process.env.CI) && !existsSync(join(homedir(), ".claude"));
+
+/** The bytes in use in a log's file, which itself grows 1 MB at a time. It has a header and parts of 64 KB, and each part
+ *  says where its free space starts. An entry is never split, so a long one can leave most of a part empty. */
+function used(path) {
+  const file = readFileSync(path), parts = file.readUInt16LE(42), last = 4096 + (parts - 1) * 65536;
+  if (file.toString("latin1", last, last + 8) !== "ElfChnk\0") throw new Error("The log's file has another format");
+  return last + file.readUInt32LE(last + 48) - 4096;
+}
 
 /** A session where one agent writes between two refreshes, and the rest ended an hour ago. */
 async function measure(count) {
@@ -52,7 +60,7 @@ async function measure(count) {
     console.log(`${count} agents, ${lengths.length} starts for ${REFRESHES} refreshes${USUAL ? "" : ", with one argument that only tests have"}`);
     console.log(`  command line: typical ${typical} characters, longest ${Math.max(...lengths)}`);
     console.log(`  entries: ${JSON.stringify(ids)}`);
-    console.log(`  each start takes about ${(statSync(copy).size / lengths.length / 1024).toFixed(1)} KB of the log`);
+    console.log(`  each start takes about ${(used(copy) / lengths.length / 1024).toFixed(1)} KB of the log`);
   } finally { for (const path of [temporary, ...(USUAL ? [join(home, ".claude")] : [])]) rmSync(path, { recursive: true, force: true }); }
 }
 
