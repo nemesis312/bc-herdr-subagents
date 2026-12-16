@@ -7,7 +7,7 @@ import test from "node:test";
 import { Collector, pickSession } from "../mods/subagents/collect.js";
 import { usageByModel } from "../mods/subagents/model.js";
 import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, at, calls, compacted, folder, home, keepsTheLastGood, lines, lookups, main, meta, outputs, register, reply, said, silent, tokens, tool, transcript, usage, write } from "./made-up.js";
-import { CANT_LOCK, HARD_FILE, Reader, TWO_REFRESHES, claude, exec, lock, onlyRuns, other, print, startClaudes, unlock } from "./system.js";
+import { CANT_LOCK, HARD_FILE, Reader, TWO_REFRESHES, cantList, claude, exec, folderName, lock, onlyRuns, other, print, startClaudes, unlock } from "./system.js";
 
 startClaudes();
 const collector = ({ exec: run = exec, now } = {}) => new Collector({ reader: new Reader({ exec: run, home, now }), now });
@@ -414,13 +414,14 @@ test("the main transcript is handed over, apart from the result", async () => {
   meta("a1");
   transcript("a1", lines(asked(1, "Go")));
   const first = await c.collect("t1c"), { stamp } = c.transcript.file;
-  assert.deepEqual(of(), [NEW, `./${PROJECT}/${NEW}.jsonl`]);
+  const path = `./${folderName(join(home, ".claude/projects", PROJECT))}/${NEW}.jsonl`;
+  assert.deepEqual(of(), [NEW, path]);
   appendFileSync(file, lines({ type: "mode", mode: "normal" }));
   assert.equal(await c.collect("t1c"), first, "a new stamp alone changes nothing on screen");
   assert.notEqual(c.transcript.file.stamp, stamp);
   write(`sessions/${claude.pid}.json`, "{");
   await c.collect("t1c");
-  assert.deepEqual(of(), [NEW, `./${PROJECT}/${NEW}.jsonl`], "a half-written registry");
+  assert.deepEqual(of(), [NEW, path], "a half-written registry");
   main(lines({ kind: "x" }));
   register(claude);
   await c.collect("t1c");
@@ -437,14 +438,19 @@ test("the main transcript is handed over, apart from the result", async () => {
 test("after /clear, the former session's transcript isn't handed over, though the new one can't be listed", async () => {
   register(claude);
   main(lines(asked(1, "Go")));
-  let broken = false;
-  const c = collector({ exec: (command, args, options) => (broken && args[5] === SIDE ? Promise.reject(new Error("timeout")) : exec(command, args, options)) });
+  main(lines(asked(1, "Go")), SIDE);
+  let run = exec, broken = 0;
+  const c = collector({ exec: (...args) => run(...args) });
   await c.collect("t1c");
   assert.equal(c.transcript.session, NEW);
-  broken = true;
+  run = cantList(SIDE, () => { broken++; });
   register(claude, { sessionId: SIDE });
   await c.collect("t1c");
-  assert.equal(c.transcript, null);
+  assert.deepEqual([broken, c.session, c.transcript?.file ?? null], [1, SIDE, null]);
+  assert.notEqual(c.transcript?.session, NEW);
+  run = exec;
+  await c.collect("t1c");
+  assert.ok(c.transcript.file.path.endsWith(`/${SIDE}.jsonl`), "it was only that");
 });
 
 test("a big transcript that grows is read again every 10 s, or once its agent finishes", async () => {

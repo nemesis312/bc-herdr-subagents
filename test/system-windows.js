@@ -51,6 +51,8 @@ export const pids = (terminal) => ({ foreground: { t1c: claude, t2: other }[term
 
 /** What the script calls a file or folder: the last 10 digits of its creation time, in tenths of a microsecond since the year 1. */
 export const markOf = (path) => `${(statSync(path, { bigint: true }).birthtimeNs / 100n + 621355968000000000n) % 10000000000n}`;
+/** What the lines call a project's folder. */
+export const folderName = markOf;
 /** Puts the names of the project folders back in the lines, where the script only says their marks. */
 function named(home, text) {
   if (!home) return text; // speed.js and log.js have their own.
@@ -89,6 +91,14 @@ export function exec(command, given, { timeout, cwd, env = process.env }) {
 }
 /** An exec() that only gets the reader's runs: not its question, before the first one, of whether it may run. */
 export const onlyRuns = (exec) => (command, args, options) => (args.at(-1) === WHY ? Promise.resolve({ code: 0, stdout: "failed\r\n", stderr: "" }) : exec(command, args, options));
+/** An exec() for which a session is found but its files can't be listed, which calls `broke()` each time. Here one run does
+ *  both, so it loses the lines about the files. */
+export const cantList = (session, broke) => async (command, args, options) => {
+  const result = await exec(command, args, options), lines = result.stdout.split("\n"), kept = lines.filter((line) => line.startsWith("S\t") || !line.includes(session));
+  if (kept.length === lines.length) return result;
+  broke();
+  return { ...result, stdout: kept.join("\n") };
+};
 /** How many runs two refreshes of a session with one agent take, at least. */
 export const TWO_REFRESHES = 2;
 

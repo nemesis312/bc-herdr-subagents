@@ -2,6 +2,7 @@
 // with sh. Linux has enough of the same tools for CI. A reader for another system needs a file with the same exports.
 import { execFile, spawn } from "node:child_process";
 import { chmodSync } from "node:fs";
+import { basename } from "node:path";
 import { after, before } from "node:test";
 import { parseList } from "../mods/subagents/collect.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
@@ -37,6 +38,15 @@ export function exec(command, args, { timeout, env = process.env }) {
 }
 /** An exec() that only gets the reader's runs. This reader does nothing else. */
 export const onlyRuns = (exec) => exec;
+/** An exec() for which a session is found but its files can't be listed, which calls `broke()` each time. Here the session
+ *  is known after one run, and another lists its files. */
+export const cantList = (session, broke) => (command, args, options) => {
+  if (args[1] !== LIST || args[5] !== session) return exec(command, args, options);
+  broke();
+  return Promise.reject(new Error("timeout"));
+};
+/** What the lines call a project's folder. */
+export const folderName = basename;
 /** How many runs two refreshes of a session with one agent take, at least. */
 export const TWO_REFRESHES = 5;
 
