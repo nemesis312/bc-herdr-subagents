@@ -107,7 +107,7 @@ Only the PC can confirm that Herdr itself gives the process numbers and reports 
 ### 5. The panel on Windows [4]
 
 - [x] The new messages, tested. With WSL on, nothing is run, and Plan limits and the settings still work.
-- [x] `Ctrl+Shift+A` is set on Windows, and on the Mac `Cmd+Shift+A` still is. Neither is taken in Herdr's default shortcuts for any system. People who install from the gallery get both, because Herdr has one shortcuts file for every system.
+- [x] `Ctrl+Shift+A` is set on Windows, and on the Mac `Cmd+Shift+A` still is. Neither is taken in Herdr's default shortcuts for any system. The mod's `keys.json` has both, because a mod has one for every system. Herdr's program never merges it: its instructions for agents say to add a mod's keys to the person's, so the recipe says to add only the key of their own system. An agent that adds both anyway gives a Mac `Ctrl+Shift+A` too, which then opens the panel instead of reaching the program in the terminal.
 - [x] The installer works on Windows and macOS. The steps for people who install from the gallery work without Node or Git.
 - [x] Plan limits looks for the plugin's file where Claude Code says it keeps it on every system, and the plugin saves by renaming a finished file, which Windows does in one step.
 

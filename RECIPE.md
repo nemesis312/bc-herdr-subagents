@@ -63,7 +63,7 @@ The main session is "Working", with its current tool, while Claude Code says it 
 
 **Without a session to show,** the Agents section says one of these, and the other sections and settings still work:
 
-- "Loading…"
+- "Loading…", also while a session too big for one read is read in parts on Windows.
 - "No Claude Code session in this tab."
 - "This Claude runs on another machine, which isn't supported yet."
 - "Can't read this session."
@@ -88,9 +88,9 @@ A window missing from the reading has no bar. Used is rounded, and remaining is 
 
 ## Built from
 
-To add these files as they are, copy `mods/subagents` to `~/.config/herdr-app/mods/` and merge `keys.json`. Nothing else is needed. The repo's npm installer does the same two things, but adds only its own system's key.
+To add these files as they are, copy `mods/subagents` to `~/.config/herdr-app/mods/` and add one key from `keys.json` to the person's: only the one of their own system. Nothing else is needed. The repo's npm installer does the same two things.
 
-`keys.json` has two keys in `global`, both `"mod.open:subagents"`: `cmd-shift-a` for macOS and `ctrl-shift-a` for Windows. Herdr has one file for every system, and neither key does anything on the other one. Ask before replacing a key the person already uses.
+`keys.json` has two keys in `global`, both `"mod.open:subagents"`: `cmd-shift-a` for macOS and `ctrl-shift-a` for Windows. The file has both because a mod has one `keys.json` for every system. **Don't merge it whole: add only the key of the person's own system.** `ctrl-shift-a` works on a Mac too, so someone there who gets both also opens and closes the panel with `ctrl-shift-a`, and programs in the terminal no longer receive that key. If both were added, remove the other system's line. Ask before replacing a key the person already uses.
 
 **On Windows,** Node and Git aren't needed. Copy every file of `mods/subagents`, also `reader.ps1`: without it the panel can't read anything. Download with a program, not with a browser, as Windows marks what a browser downloads and then refuses to run that script. There are two steps in PowerShell, with reading and asking between them.
 
@@ -122,7 +122,7 @@ Then copy the mod and delete the download. In another PowerShell window, or if e
 ```powershell
 & {
   $ErrorActionPreference = "Stop"
-  if ([IO.Path]::GetFileName("$repo") -notlike "bc-herdr-subagents-*") { throw "Download it first, or set `$repo to the folder of the download." }
+  if ([IO.Path]::GetFileName("$repo") -notmatch '^bc-herdr-subagents-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') { throw "Download it first, or set `$repo to the folder of the download." }
   $mods = Join-Path $env:USERPROFILE ".config\herdr-app\mods"
   if (-not (Test-Path -LiteralPath $mods)) { throw "Open Herdr once, and then do this step again." }
   Copy-Item -Recurse -Force -LiteralPath "$repo\mods\subagents" $mods
@@ -193,11 +193,11 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - **It runs programs:** `/bin/sh` with the macOS tools listed above, only to read. On Windows, PowerShell 5.1 with `reader.ps1`, allowed for that run only. It changes no policy, and if the person or their company chose to forbid scripts, it doesn't run.
 - **On Windows, each read adds to Windows' own PowerShell log.**
   - What the panel puts in it, on GitHub's Windows: about 12 KB for each start of PowerShell, with its command line. The panel's part of that has only numbers: process numbers, times and sizes. No folders, names or IDs.
-  - That log keeps 15 MB unless someone changed it, and drops the oldest entries when it's full. While Claude works without a pause, the panel can start PowerShell every 2 or 3 seconds. At that rate, the log is expected to fill in about an hour, which pushes out older entries, also those of other programs. That matters to someone who uses them, such as a company.
+  - That log keeps 15 MB unless someone changed it, and drops the oldest entries when it's full. While Claude works without a pause, the panel can start PowerShell every 1.5 to 3 seconds. At that rate, the log is expected to fill in 30 to 60 minutes of constant work, which pushes out older entries, also those of other programs. That matters to someone who uses them, such as a company.
   - Some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and its path, which usually has the user's name. That is how Windows describes it, and hasn't been tried here.
 - **It reads files outside its folder:** Claude Code's session list, transcripts, agent metadata and the plugin's file, all in `~/.claude`. To find branches, it also reads `.git` and `HEAD` in the working folders of the main session and of active agents, or in a folder above them. If `.git` is a file, it follows the folder that file names.
 - **On macOS it looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell. On Windows it uses the process numbers that Herdr gives and, if those aren't enough, the number, parent and start time of every process. It never looks at their environment or command lines.
-- **It writes nothing in any of those places and makes no network requests.** Herdr keeps the section settings in its own shared state.
+- **It writes nothing in any of those places and makes no network requests,** with one exception on Windows: if an agent works in a folder of another computer, the panel opens that folder to find its branch, as the agent itself does. Herdr keeps the section settings in its own shared state.
 - **macOS may ask once for each protected folder,** such as Documents, Desktop or Downloads. If the person refuses, only the branch is missing.
 - The panel shows task names, branch names and plan usage, which matters when sharing a screen.
 
@@ -223,7 +223,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - Filter in the shell. Transcripts can add up to hundreds of MB, and only token counts, times, effort, model and tool names, and that file name may leave the script. Working folders never do. Parse the JSON structure: text in a message can imitate a token count.
 - The `awk` of macOS gets slower with the square of a line's length when it replaces, joins or takes single characters. Lines can have megabytes, so take pieces of 1,000 characters.
 - Project folders start with `-`, so keep `./` before their paths. Validate IDs, and pass them as arguments.
-- If the files can't be understood, say so instead of showing zeros. A failed run keeps the last good result, and the message appears on the third in a row.
+- If the files can't be understood, say so instead of showing zeros. A failed run keeps the last good result, and the message appears on the third in a row. On Windows, a run that had no time for everything isn't a failure as long as it read something new.
 - Read a transcript again only when its size, time or inode changes. One over 20 MB that is growing is read at most every 10 seconds.
 - `init`'s own argument doesn't hold the props. Call `props()`.
 - Herdr gives the panel's size in window pixels. Divide it by `settings().zoom`.

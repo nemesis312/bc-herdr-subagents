@@ -86,6 +86,17 @@ test("the README has the recipe's steps for Windows, letter by letter", () => {
   for (const step of steps) assert.ok(readme.includes(step), step);
 });
 
+const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+// Names like that of the download's folder, which someone may have given to a folder of their own.
+const SIMILAR = ["old", "main", ID.slice(0, -1), `${ID}0`, `${ID}-mine`, `my-${ID}`, ID.replace("0f", "0g"), ID.replaceAll("-", ""), ""].map((end) => `bc-herdr-subagents-${end}`);
+
+test("the step that deletes the download takes only a folder with a whole ID", () => {
+  const [, pattern] = /GetFileName\("\$repo"\) -notmatch '([^']+)'/.exec(blocks("RECIPE.md")[1]) ?? [];
+  assert.ok(pattern, "it compares the name with a pattern");
+  assert.match(`bc-herdr-subagents-${ID}`, new RegExp(pattern));
+  for (const name of [...SIMILAR, `x-bc-herdr-subagents-${ID}`]) assert.doesNotMatch(name, new RegExp(pattern));
+});
+
 test("real: the steps of the recipe, without Node or Git", { skip: !WINDOWS && "it needs Windows" }, async () => {
   const [download, copy, unblock] = blocks("RECIPE.md");
   // The same file as GitHub's, without the network: everything in one folder. Only its address is changed in the steps.
@@ -123,6 +134,14 @@ test("real: the steps of the recipe, without Node or Git", { skip: !WINDOWS && "
   assert.equal((await powershell(copy)).code, 1);
   assert.equal((await powershell(given(join(folder, "pack")) + copy)).code, 1, "a folder that the first step didn't make");
   assert.deepEqual([readdirSync(mods), existsSync(top)], [[], true]);
+  for (const name of SIMILAR) { // Each is a whole download but for its name.
+    const similar = join(folder, "similar", name);
+    cpSync(two.trim(), similar, { recursive: true });
+    const { code, stderr } = await powershell(given(similar) + copy);
+    assert.equal(code, 1, name);
+    assert.match(stderr, /Download it first/, name);
+    assert.deepEqual([readdirSync(mods), readdirSync(join(similar, "mods/subagents")).sort()], [[], all], `${name} is left alone`);
+  }
   assert.deepEqual(await powershell(given(two.trim()) + copy), { code: 0, stdout: "", stderr: "" });
   assert.deepEqual([readdirSync(join(mods, "subagents")).sort(), existsSync(one.trim()), existsSync(two.trim())], [all, true, false]);
 

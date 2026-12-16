@@ -41,7 +41,7 @@ There are no packages to install first, and Herdr doesn't need a restart.
 The installer changes two things in Herdr's folder. That is `.config/herdr-app` in your home folder, on Windows `%USERPROFILE%\.config\herdr-app`:
 
 1. Copies the mod to `mods/subagents`. If Windows marked the file `reader.ps1` as downloaded, it removes that mark from the copy, so that Windows lets it run.
-2. Saves a backup of `keys.json`, then adds `cmd-shift-a` to it, or `ctrl-shift-a` on Windows. If you already use that key, it is left alone and the installer says so.
+2. Saves a backup of `keys.json`, then adds `cmd-shift-a` to it, or `ctrl-shift-a` on Windows. It adds only the key of your own system. If you already use that key, it is left alone and the installer says so.
 
 Once `keys.json` has been edited, Herdr no longer adds new default shortcuts to it.
 
@@ -75,7 +75,7 @@ If you see an error in red, stop here: nothing was installed.
 ```powershell
 & {
   $ErrorActionPreference = "Stop"
-  if ([IO.Path]::GetFileName("$repo") -notlike "bc-herdr-subagents-*") { throw "Download it first, or set `$repo to the folder of the download." }
+  if ([IO.Path]::GetFileName("$repo") -notmatch '^bc-herdr-subagents-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') { throw "Download it first, or set `$repo to the folder of the download." }
   $mods = Join-Path $env:USERPROFILE ".config\herdr-app\mods"
   if (-not (Test-Path -LiteralPath $mods)) { throw "Open Herdr once, and then do this step again." }
   Copy-Item -Recurse -Force -LiteralPath "$repo\mods\subagents" $mods
@@ -104,11 +104,13 @@ If the file already has `ctrl-shift-a`, it is either this panel's or you use it 
 "ctrl-shift-a": "mod.open:subagents",
 ```
 
-If `global` was empty, leave out the comma at the end.
+If `global` was empty, leave out the comma at the end. Don't copy the repo's whole `keys.json`: it also has the Mac's key, and you need only this one.
 
 ## Use
 
 Press `Cmd+Shift+A` (`Ctrl+Shift+A` on Windows), or choose "Show subagents" in the command palette. The panel opens beside the terminal and the keyboard stays where it was. Do the same again to close it. Each tab has at most one panel.
+
+On a Mac, if `Ctrl+Shift+A` opens the panel too, both lines of this mod's `keys.json` were added to yours. Programs in the terminal then don't receive that key. Remove the `ctrl-shift-a` line from `~/.config/herdr-app/keys.json` to get it back.
 
 - Click a box for its caller, model, tokens and current tool.
 - Each caller shows its working agents, plus up to 3 that finished in the last 5 minutes. The rest, also stopped ones, go into a "✓ 12 done" box: click it to open it, and **Fold done** at the top to close it.
@@ -194,7 +196,7 @@ To read an agent's branch, Herdr opens the agent's working folder. macOS may ask
 **Windows' own log.** Windows writes down each time PowerShell starts, in an event log called "Windows PowerShell". No program can switch that off for itself.
 
 - *Measured on GitHub's Windows:* each start adds about 12 KB. What the panel writes there is only numbers: no folders, names or session IDs. The log keeps 15 MB unless someone changed it, and then drops the oldest entries.
-- *Expected from that:* while Claude works without a pause, the panel can start PowerShell every 2 or 3 seconds, which fills the log in about an hour. Older entries, also those of other programs, are then gone. Most people never look at this log. If you or your company need it, make it larger or close the panel when you don't use it.
+- *Expected from that:* while Claude works without a pause, the panel can start PowerShell every 1.5 to 3 seconds, which fills the log in 30 to 60 minutes of constant work. Older entries, also those of other programs, are then gone. Most people never look at this log. If you or your company need it, make it larger or close the panel when you don't use it.
 - *Expected, but not tried:* some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and where it is, which usually includes your user name. Your prompts and Claude's answers aren't part of that text.
 
 ## Plan limits plugin
@@ -271,7 +273,7 @@ To update the plugin, see [Plan limits plugin](#plan-limits-plugin).
 On Windows, `~` is your user folder. To open Herdr's folder, press Windows+R, paste `%USERPROFILE%\.config\herdr-app` and press Enter. Files ending in `.json` open in Notepad.
 
 1. Close the panel in every tab.
-2. Remove the `cmd-shift-a` line, or `ctrl-shift-a` on Windows, from `~/.config/herdr-app/keys.json`. Next to it are backups, named `keys.json.before-subagents` with or without a number after it: delete them if you don't need them.
+2. Remove the `cmd-shift-a` line, or `ctrl-shift-a` on Windows, from `~/.config/herdr-app/keys.json`. If both are there with `mod.open:subagents`, remove both. Next to it are backups, named `keys.json.before-subagents` with or without a number after it: delete them if you don't need them.
 3. Delete `~/.config/herdr-app/mods/subagents`.
 4. Optional: with Herdr closed, remove the `subagents.sections` entry from `~/.config/herdr-app/shared.json`. It holds your section settings. Leaving it is harmless.
 5. If you installed the plugin, uninstall it as shown in [Plan limits plugin](#plan-limits-plugin).
