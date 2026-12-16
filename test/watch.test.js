@@ -10,7 +10,7 @@ import { Pace, Watch, processesOf, systemOf } from "../mods/subagents/watch.js";
 import { NEW, OLD, SIDE, START, home, lines, main, meta, register, said, transcript, usage } from "./made-up.js";
 
 const WINDOWS = process.platform === "win32", real = { skip: !WINDOWS && "it needs Windows" };
-const { SCRIPT, claude, exec, other, startClaudes, startShell, terminalPid } = await load();
+const { SCRIPT, claude, exec, other, startClaudes, startShell, startTerminal, terminalPid } = await load();
 async function load() {
   const system = await import("./system-windows.js");
   return { ...system, claude: () => system.claude, other: () => system.other, terminalPid: (name) => system.pids(name).own };
@@ -423,8 +423,9 @@ function realPanel(terminal, terminals) {
 const isOf = (id, output) => ({ session, main }) => session?.id === id && (!output || main.models["claude-a"]?.output === output);
 const terminal = (address, pid, foreground) => ({ address, pid, foreground: { pid: foreground } });
 
-test("real: one Claude tab, two, none, and after /clear", real, async () => {
-  const terminals = () => [terminal("t1c", terminalPid("t1c"), claude().pid), terminal("t2", terminalPid("t2"), other().pid), terminal("t3", process.pid, process.pid)];
+test("real: one Claude tab, two, none, and after /clear", real, async (t) => {
+  const empty = await startTerminal(0), sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const terminals = () => [terminal("t1c", terminalPid("t1c"), claude().pid), terminal("t2", terminalPid("t2"), other().pid), terminal("t3", empty.pid, empty.pid)];
   const one = realPanel("t1c", terminals), panels = [one];
   try {
     await one.until(({ state }) => state === "unreadable", "Claude Code's folders don't exist yet");
@@ -437,15 +438,21 @@ test("real: one Claude tab, two, none, and after /clear", real, async () => {
     panels.push(two, none);
     await two.until(isOf(SIDE, 5), "two tabs, each with its own");
     await none.until(({ state }) => state === "none", "a tab without Claude");
+    await sleep(4000); // What is left of the changes above.
+    const runs = panels.map((panel) => panel.runs.length), started = Date.now();
     main(lines(said("msg_1", 1, usage(1)), said("msg_2", 2, usage(2))));
     await one.until(isOf(NEW, 3), "a change");
+    t.diagnostic(`a change showed after ${Date.now() - started} ms`);
+    await sleep(2000);
+    assert.deepEqual([two.runs.length, none.runs.length], runs.slice(1), "a change in one tab runs nothing in the others");
+    assert.ok(one.runs.length > runs[0] && one.runs.length <= runs[0] + 2, `${one.runs.length - runs[0]} runs for one change`);
     register(claude(), { sessionId: OLD });
     main(lines(said("msg_3", 3, usage(7))), OLD);
     meta("a1", {}, OLD);
     transcript("a1", lines(said("msg_4", 4, usage(4))), NEW); // It stays where it was.
     await one.until((result) => isOf(OLD, 7)(result) && result.agents.length === 1 && result.agents[0].models["claude-a"]?.output === 4, "after /clear");
     await two.until(isOf(SIDE, 5), "the other tab stays the same");
-  } finally { for (const panel of panels) panel.stop(); }
+  } finally { for (const panel of panels) panel.stop(); empty.stop(); }
   for (const { watchers } of panels) assert.equal(watchers.size, 0, "nothing is watched any more");
 });
 
