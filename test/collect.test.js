@@ -431,7 +431,7 @@ test("the main transcript is handed over, apart from the result", async () => {
   unlinkSync(join(home, ".claude/sessions", `${claude.pid}.json`));
   await c.collect("t1c");
   assert.equal(of(), null);
-  assert.ok(calls.every((call) => call !== "unknown"), "and what you typed isn't read");
+  assert.ok(calls.every((call) => call !== "messages"), "and what you typed isn't read");
 });
 
 test("after /clear, the former session's transcript isn't handed over, though the new one can't be listed", async () => {

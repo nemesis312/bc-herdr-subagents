@@ -5,7 +5,7 @@ import { chmodSync } from "node:fs";
 import { after, before } from "node:test";
 import { parseList } from "../mods/subagents/collect.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
-import { BRANCH, LIST, READ } from "../mods/subagents/script.js";
+import { BRANCH, LIST, PROMPTS, READ } from "../mods/subagents/script.js";
 import { SECRET, calls, home, lookups, outputs } from "./made-up.js";
 
 export const Reader = MacReader;
@@ -32,7 +32,7 @@ export function exec(command, args, { timeout, env = process.env }) {
     done({ code: error ? error.code ?? 1 : 0, stdout, stderr });
   }));
   if (args[1] === BRANCH) lookups.push(result);
-  else calls.push(args[1] === LIST ? "list" : args[1] === READ ? args.slice(4) : "unknown");
+  else calls.push(args[1] === LIST ? "list" : args[1] === READ ? args.slice(4) : args[1] === PROMPTS ? "messages" : "unknown");
   return result;
 }
 /** An exec() that only gets the reader's runs. This reader does nothing else. */

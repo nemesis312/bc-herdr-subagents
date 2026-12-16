@@ -78,7 +78,7 @@ class Pc {
   }
 
   /** What the script would say now. The version of a file is also its tokens, so a result says which one it has. */
-  print() {
+  print(args = []) {
     const rows = [`S\t${this.session}\t${START}\tcli\t${this.status}`];
     let mark = 0;
     for (const [path, { size, version, at }] of this.files) {
@@ -87,6 +87,8 @@ class Pc {
       const time = new Date(at).toISOString();
       rows.push(`F ${size}:${version}:${mark} ${path}`, `T\t${path}\t${time}\t${time}\t0\t\t\tclaude-a\thigh\t5\t0`, `U\t${path}\tclaude-a\t${version}\t0\t0\t0`, `B\t${path}\t0\tmain`);
     }
+    const file = `./-p/${this.session}.jsonl`;
+    if (args.includes("-Prompts")) rows.push(`P\t\tmessage\t0\t0\tv${this.files.get(file)?.version}`, `M\t${file}\t0`);
     for (const [path, fields] of this.metas) if (path.includes(this.session)) rows.push(`F 9:9:9 ${path}`, ...(fields ? [`A\t${path}\t${fields}`] : []));
     return rows.map((row) => `${row}\n`).join("");
   }
@@ -587,6 +589,54 @@ test("a file that can't be read is tried again, though nothing else changes", as
   pc.metas.set(`${AGENT(NEW, "a2")}.meta.json`, null); // It stays half-written.
   pc.save(MAIN);
   assert.ok((await pc.runsIn(MINUTE)).length <= 4);
+});
+
+test("turning Your messages on starts one run, also with Claude idle, and turning it off starts none", async () => {
+  const pc = new Pc({ status: "idle" });
+  await pc.pass(PAUSE);
+  const said = () => pc.pace.prompts.messages.map(({ text }) => text), runs = pc.runs.length;
+  assert.deepEqual([pc.pace.showMessages(true), pc.pace.showMessages(true)], [true, false]);
+  await pc.pass(2 * SECOND);
+  assert.deepEqual([pc.runs.length, said()], [runs + 1, ["v1"]]);
+  await pc.pass(20 * SECOND);
+  assert.equal(pc.runs.length, runs + 1, "and no more");
+  pc.save(`./-p/${NEW}.jsonl`);
+  await pc.pass(PAUSE);
+  assert.deepEqual([pc.runs.length, said()], [runs + 2, ["v2"]], "a change is one run, as ever");
+  assert.equal(await pc.pace.readMessages(), true);
+  assert.equal(await pc.pace.readMessages(), false);
+  pc.pace.showMessages(false);
+  await pc.pass(PAUSE);
+  assert.deepEqual([pc.runs.length, said()], [runs + 2, []]);
+
+  // Hidden, it waits until it's shown.
+  pc.visible = false;
+  pc.pace.showMessages(true);
+  await pc.pass(PAUSE);
+  assert.equal(pc.runs.length, runs + 2);
+  pc.visible = true;
+  await pc.pass(2 * SECOND);
+  assert.deepEqual([pc.runs.length, said()], [runs + 3, ["v2"]]);
+});
+
+test("turned on in the middle of a run, the next one brings the messages", async () => {
+  const pc = new Pc({ took: 3000 });
+  await pc.pass(SECOND);
+  assert.equal(pc.runs.length, 1);
+  pc.pace.showMessages(true);
+  await pc.pass(13 * SECOND);
+  assert.deepEqual([pc.runs.length, pc.pace.prompts.state], [2, "ok"]);
+});
+
+test("constant work takes the same runs with the messages on", async () => {
+  const counts = [];
+  for (const on of [false, true]) {
+    const pc = new Pc();
+    pc.pace.showMessages(on);
+    await pc.pass(MINUTE, () => pc.save(`./-p/${NEW}.jsonl`));
+    counts.push(pc.runs.length);
+  }
+  assert.equal(counts[0], counts[1]);
 });
 
 test("a run that never ends, a PC that sleeps and a clock that changes don't stop it", async () => {

@@ -1,6 +1,7 @@
 # Reads what the subagents panel shows out of Claude Code's files, on Windows. It only reads: it writes, sends, downloads
 # and compiles nothing, and starts no program. The lines it prints are described in docs/reader.md, and reader-windows.js
-# runs it. Prompts, answers, commands and working folders never leave it.
+# runs it. Answers, command output and working folders never leave it, and what the person typed only does with -Prompts,
+# for the panel's own "Your messages".
 #
 # Windows writes each start of PowerShell in its event log, with all that follows "-File". So that is only numbers: no
 # folder, no name, and no ID of a session or an agent. Files are told apart by their "mark", the last 10 digits of the
@@ -22,6 +23,7 @@ param(
   [string]$First,    # The mark of a transcript to read before the rest, as the last run had no time for it.
   [string]$Ask,      # The marks of transcripts whose branch is due.
   [string]$Branch,   # Only looks up the branch of the transcript with this mark, also in a folder that may not answer.
+  [switch]$Prompts,  # Also prints what the person typed in the session, when it reads its main transcript.
   [string]$UserHome  # Only for tests: the folder that has .claude. Otherwise it's this user's.
 )
 $ErrorActionPreference = 'Stop'
@@ -225,7 +227,7 @@ function Find-Transcripts([string]$session) {
       if (-not $isMeta) {
         if ($id -and -not $hex.IsMatch($id)) { continue }
         $copy = $newest[$id]
-        if (-not $copy -or $copy.ticks -le $ticks) { $newest[$id] = @{ path = $path; full = $info.FullName; size = $size; ticks = $ticks; mark = $mark; stale = -not $known; isNew = -not $known -and ($born - $epoch) / 10000000 -ge $before; finished = $false } }
+        if (-not $copy -or $copy.ticks -le $ticks) { $newest[$id] = @{ path = $path; main = -not $id; full = $info.FullName; size = $size; ticks = $ticks; mark = $mark; stale = -not $known; isNew = -not $known -and ($born - $epoch) / 10000000 -ge $before; finished = $false } }
         continue
       }
       $finished = $false # Not asked of one that is known: the panel sends no finished agent in $Wait or $Ask.
@@ -259,13 +261,144 @@ function Find-Transcripts([string]$session) {
   }
 }
 
+# --- What the person typed, only with -Prompts. It does what PICK in script.js does on macOS, with the same text: JSON's
+# escapes stay, but a quote is U+0001 and a backslash U+0002. `test/prompts.test.js` runs against both.
+
+$human = '"kind":"human"'; $tagged = '"content":"<'
+$tag = [regex]'"content":"<(?:command-|bash-input>)'
+$user = '"type":"user"'; $toolResult = '"type":"tool_result"'
+$pickMs = 3000 # At most for this, as the agents matter more.
+$picking = [Diagnostics.Stopwatch]::new()
+
+# What is found so far in a group of lines.
+function New-Picked { @{ rows = [Collections.Generic.Queue[string]]::new(); seen = [Collections.Generic.HashSet[string]]::new(); started = $false; odd = $false } }
+# The bytes of a text as stored, where $two stands for two of them. As on macOS, an escaped quote counts as its backslash only,
+# and one right after 10,000 bytes is too much.
+function Get-Size([string]$text, [string]$quote, [string]$two) {
+  $size = 2 * $text.Length - $text.Replace($two, '').Length
+  if ($size -eq 10000 -and $text.EndsWith($quote, $ordinal)) { 10001 } else { $size }
+}
+# Whether a text ends with this. Only its end is looked at.
+function Test-End([string]$text, [string]$pattern) { $text.Substring([Math]::Max(0, $text.Length - 200)) -cmatch "$pattern\z" }
+# What is after a tag, up to its closing tag at the end of the text. What was typed may have tags too.
+function Get-Inside([string]$text, [string]$name) {
+  $at = $text.IndexOf("<$name>", $ordinal)
+  if ($at -lt 0) { return '' }
+  $text = $text.Substring($at + $name.Length + 2)
+  $match = [regex]::Match($text, "</$name>(?> |\\n)*\z")
+  if ($match.Success) { $text.Substring(0, $match.Index) } else { '' }
+}
+# The kind of a command and what was typed, from its tags, or nothing if it is something else.
+function Read-Command([string]$start, [string]$text, [bool]$long) {
+  if ($start.StartsWith('<bash-input>', $ordinal)) {
+    if ($long) { return 'shell', '' }
+    $at = $text.IndexOf('</bash-input><bash-', $ordinal) # Its output may follow.
+    if ($at -ge 0) { $text = $text.Substring(0, $at + 13) }
+    $text = Get-Inside $text 'bash-input'
+    if ($text) { return 'shell', "!$text" }
+    return
+  }
+  if ($start -cnotmatch '^<command-(name|message)>') { return }
+  if ($long) { return 'command', '' }
+  $name = [regex]::Match($text, '<command-name>(.*?)</command-name>').Groups[1].Value
+  if ($name -cnotmatch '^[^ \\<>]+\z') { return }
+  if ($name[0] -ne '/') { $name = "/$name" }
+  $typed = Get-Inside $text 'command-args'
+  if ($typed) { $name += " $typed" }
+  return 'command', $name
+}
+
+# Adds what was typed in some lines, which have one character per byte.
+function Add-Picked($picked, $lines) {
+  $json = $json; $utf8 = $utf8; $latin = $latin; $ordinal = $ordinal # Faster.
+  # No byte has these, so they can stand for an escaped quote, an escaped backslash, and the backslash of any other escape.
+  # Then JSON's reader leaves the text as the file has it, and its length in bytes is known.
+  $quote = [string][char]0x101; $backslash = [string][char]0x102; $other = [string][char]0x103
+  $one = [string][char]1; $two = [string][char]2
+  foreach ($line in $lines) {
+    if ($picking.ElapsedMilliseconds -gt $pickMs) { throw 'Too slow' }
+    if ($line[0] -ne '{') { continue }
+    # An image has megabytes that nobody needs, and reading them as JSON takes long.
+    for ($at = $line.IndexOf('"data":"', $ordinal); $at -ge 0; $at = $line.IndexOf('"data":"', $at + 8, $ordinal)) {
+      $end = $line.IndexOf([char]34, $at + 8)
+      if ($end - $at -gt 1000 -and $line[$end - 1] -ne '\') { $line = $line.Remove($at + 8, $end - $at - 8) }
+    }
+    try { $row = $json.DeserializeObject($line.Replace('\\', $backslash).Replace('\"', $quote).Replace('\', $other)) } catch { continue } # Claude Code is still writing this line.
+    if ($row -isnot [Collections.IDictionary]) { continue }
+    $isOther = $false
+    foreach ($key in 'isSidechain', 'isMeta', 'isCompactSummary') { if ($row[$key] -is [bool] -and $row[$key]) { $isOther = $true } }
+    if ($isOther) { continue }
+    $type = $row['type']; $id = $row['uuid']
+    $message = $row['message']; $attached = $row['attachment']; $origin = $row['origin']
+    $origin = if ($origin -is [Collections.IDictionary]) { $origin['kind'] }
+
+    # Text can be in four places: a command's "content" in a system line, the message's "content", an attachment's
+    # "prompt", and the text blocks of those two.
+    $texts = [Collections.Generic.List[string]]::new(); $images = 0; $results = $false
+    if ($row['content'] -is [string]) { $texts.Add($row['content']) }
+    for ($i = 0; $i -lt 2; $i++) {
+      $content = $null
+      if ($i -eq 0) { if ($message -is [Collections.IDictionary]) { $content = $message['content'] } }
+      elseif ($attached -is [Collections.IDictionary]) { $content = $attached['prompt'] }
+      if ($content -is [string]) { $texts.Add($content); continue }
+      if ($content -isnot [array]) { continue }
+      foreach ($block in $content) {
+        if ($block -isnot [Collections.IDictionary]) { continue }
+        if ($block['type'] -ceq 'image') { $images++ } elseif ($i -eq 0 -and $block['type'] -ceq 'tool_result') { $results = $true }
+        $text = $block['text']
+        if ($text -isnot [string]) { continue }
+        # Claude Code can put a reminder in a block of its own, before what was typed.
+        if ($text.StartsWith('<system-reminder>', $ordinal) -and ((Get-Size $text $quote $backslash) -gt 10000 -or (Test-End $text "</system-reminder>(?> |${other}n)*"))) { continue }
+        $texts.Add($text)
+      }
+    }
+    $total = 0; $long = $false; $start = ''; $text = ''
+    if ($texts.Count) { $start = $texts[0] }
+    foreach ($part in $texts) {
+      $total += Get-Size $part $quote $backslash
+      if ($total -gt 10000) { $long = $true }
+    }
+    if (-not $long) { $text = ($texts -join '\n').Replace($quote, $one).Replace($backslash, $two).Replace($other, '\') }
+
+    $kind = 'message'
+    # The mark comes first: a message can have anything in it, also the tags of a command.
+    if ($type -ceq 'attachment' -and $attached -is [Collections.IDictionary] -and $attached['type'] -ceq 'queued_command' -and
+      $attached['origin'] -is [Collections.IDictionary] -and $attached['origin']['kind'] -ceq 'human') { $id = $attached['source_uuid'] }
+    elseif ($type -ceq 'user' -and $origin -ceq 'human') { }
+    elseif ($type -ceq 'user') { if ($origin -or $results) { continue }; $kind = '' }
+    elseif ($type -ceq 'system' -and $row['subtype'] -ceq 'local_command') { $kind = '' }
+    else { continue }
+    if (-not $kind) {
+      $kind, $text = Read-Command $start $text $long
+      if (-not $kind) {
+        # Every message typed in a terminal has a mark today, so this one means that the mark changed.
+        if ($type -ceq 'user' -and $start -and $start -cnotmatch '^(<|\[Request interrupted)') { $picked.odd = $true }
+        continue
+      }
+    } else {
+      if (-not $text -and -not $long -and -not $images) { continue }
+      # The hc program of Herdr types messages from other terminals and agents into this one, marked as typed.
+      if ($start.StartsWith('<hc from=', $ordinal)) { if ($long -or (Test-End $text '</hc>(?> |\\n)*')) { continue } }
+      elseif ($text.Length -and $text.Substring(0, [Math]::Min(200, $text.Length)) -cmatch '^(?>\\n)*<pasted_content id=\x01[0-9a-f]+\x01>\\n<hc from=' -and
+        (Test-End $text '</hc>(?>\\n)*</pasted_content id=\x01[0-9a-f]+\x01>(?>\\n)*')) { continue }
+    }
+    if ($id -is [string] -and $id -and -not $picked.seen.Add($id)) { continue }
+    $isFirst = -not $picked.started; $picked.started = $true
+    if ($isFirst -and $text -ceq '/clear') { continue } # The one that started this session.
+    $time = $row['timestamp']
+    if ($time -isnot [string] -or $time -cnotmatch '^[0-9][0-9:.TZ-]+\z') { $time = '' }
+    $picked.rows.Enqueue($utf8.GetString($latin.GetBytes("P`t$time`t$kind`t$images`t$([int]$long)`t$text")))
+    if ($picked.rows.Count -gt 200) { $null = $picked.rows.Dequeue() }
+  }
+}
+
 # --- A transcript
 
 $reply = '"type":"assistant"'; $compaction = '"subtype":"compact_boundary"'
 # Space outside strings, which Claude Code doesn't write today.
 $spaced = [regex]'^(?>(?>[^"\s]+|"(?>[^"\\]+|\\.)*")*)\s'
 
-# Adds the T and U lines of a transcript, or E.
+# Adds the T and U lines of a transcript, or E. With -Prompts, also the P and M lines of the main one.
 function Add-Transcript($file) {
   $path = $file.path
   $json = $json; $utf8 = $utf8; $latin = $latin; $ordinal = $ordinal; $reply = $reply; $compaction = $compaction; $spaced = $spaced # Faster.
@@ -274,6 +407,12 @@ function Add-Transcript($file) {
   $compacted = 0
   $lines = $typed = $talk = $bad = $answered = $assistant = $loose = $false
   $messages = [Collections.Generic.Dictionary[string, object]]::new()
+  $picks = $Prompts -and $file.main; $pick = $picks; $found = $hasType = $whole = $false
+  if ($picks) {
+    $human = $human; $tagged = $tagged; $tag = $tag; $user = $user; $toolResult = $toolResult
+    # What has the mark or a command, and if there is none, what any other message of the person would be.
+    $mine = [Collections.Generic.List[string]]::new(); $users = [Collections.Generic.List[string]]::new(); $typedIn = New-Picked; $unmarked = New-Picked
+  }
   $stream = $null
   try {
     $stream = Open-Shared $file.full
@@ -288,6 +427,11 @@ function Add-Transcript($file) {
       if ($stage -eq 0) {
         while ($null -ne ($line = $source.ReadLine())) {
           $ends[$n++ % 5] = $line
+          if ($pick) {
+            if ($line.IndexOf($human, $ordinal) -ge 0 -or ($line.IndexOf($tagged, $ordinal) -ge 0 -and $tag.IsMatch($line))) { $mine.Add($line); $size += $line.Length }
+            if (-not $found -and $line.IndexOf($user, $ordinal) -ge 0 -and $line.IndexOf($toolResult, $ordinal) -lt 0) { $users.Add($line); $size += $line.Length }
+            if (-not $hasType) { if ($line.IndexOf('"type":"', $ordinal) -ge 0) { $hasType = $true } elseif ($line.EndsWith('}', $ordinal)) { $whole = $true } }
+          }
           if ($line.IndexOf($reply, $ordinal) -ge 0) { $replied = $true }
           elseif ($line.IndexOf($compaction, $ordinal) -lt 0) {
             if ($timed -or $line.IndexOf('"timestamp":"', $ordinal) -lt 0) { continue }
@@ -310,6 +454,17 @@ function Add-Transcript($file) {
       } else {
         for ($i = 0; $i -lt 5; $i++) { $line = $ends[($n + $i) % 5]; if ($line) { $batch.Add($line) } }
         $last = $true; $stage = 3
+      }
+
+      if ($pick -and ($mine.Count -or $users.Count)) {
+        # Whatever goes wrong here, the rest of the transcript still counts.
+        try {
+          $picking.Start()
+          Add-Picked $typedIn $mine
+          $found = $typedIn.rows.Count -gt 0
+          if (-not $found) { Add-Picked $unmarked $users }
+          $mine.Clear(); $users.Clear()
+        } catch { $pick = $false } finally { $picking.Stop() }
       }
 
       foreach ($line in $batch) {
@@ -363,9 +518,15 @@ function Add-Transcript($file) {
       }
     }
   } catch {
-    if (-not (Test-Gone $_)) { $out.Add("E`t$path") }
+    if (-not (Test-Gone $_)) { $out.Add("E`t$path"); if ($picks) { $out.Add("M`t$path`t1") } }
     return
   } finally { if ($stream) { $stream.Dispose() } }
+  if ($picks) {
+    # Nothing was typed, or Claude Code changed how it says so.
+    $rows = if ($found) { $typedIn.rows } else { $unmarked.rows }
+    if (-not $pick -or (-not $found -and (($whole -and -not $hasType) -or (-not $rows.Count -and $unmarked.odd)))) { $out.Add("M`t$path`t1") }
+    else { foreach ($row in $rows) { $out.Add($row) }; $out.Add("M`t$path`t0") }
+  }
 
   $odd = ($lines -and -not $typed) -or ($talk -and -not $first) -or ($bad -and -not $messages.Count) -or ($answered -and -not $assistant) -or $loose
   $target = if ($target -is [string] -and $target) { Format-Text $target.Substring($target.LastIndexOfAny([char[]]'\/') + 1) } else { '' }

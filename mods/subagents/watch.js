@@ -47,6 +47,22 @@ export class Pace {
     return Math.abs(this.now() - at) >= ms;
   }
 
+  /** What was typed in the session, as the collector has it. */
+  get prompts() {
+    return this.collector.prompts;
+  }
+
+  /** Turns "Your messages" on or off. Once it's on, the transcript must be read though nothing changed. */
+  showMessages(on) {
+    const is = this.collector.showMessages(on);
+    if (is && on) this.missed();
+    return is;
+  }
+
+  readMessages() {
+    return this.collector.readMessages();
+  }
+
   /** The last result with the branches found since then, or null if there are no new ones. */
   withBranches() {
     return this.collector.withBranches();
@@ -151,10 +167,10 @@ export class Pace {
     this.ended = this.now();
     // The PC may have slept in the middle of the run.
     this.took = Math.min(Math.abs(this.ended - this.started), RUN_MS);
-    const { failed, more, big } = this.collector.left;
+    const { failed, more, big, messages } = this.collector.left;
     this.failures = failed || !result ? this.failures + 1 : 0;
     if (big) this.want(big);
-    const again = more || (this.failures > 0 && this.failures < TRIES);
+    const again = more || messages || (this.failures > 0 && this.failures < TRIES);
     if (again) this.want(this.ended);
     if (again || result?.state === "none") this.soon = true;
     return result;

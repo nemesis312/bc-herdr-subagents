@@ -78,6 +78,7 @@ export function exec(command, given, { timeout, cwd, env = process.env }) {
     outputs.push(args.at(-1) === WHY ? stdout : stdout + stderr);
     if (args.includes("-File") && !args.includes("-Branch")) {
       calls.push("list");
+      if (args.includes("-Prompts")) calls.push("messages");
       const read = named(home, stdout).split("\n").filter((line) => /^[TE]\t/.test(line)).map((line) => line.split("\t")[1]);
       if (read.length) calls.push(read);
     }

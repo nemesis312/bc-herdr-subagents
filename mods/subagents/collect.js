@@ -2,6 +2,7 @@
 // comes in as an argument. They all print the same lines, described in docs/reader.md, and this file parses them.
 import { branchName } from "./branches.js";
 import { statusOf } from "./model.js";
+import { Prompts } from "./prompts.js";
 
 export const RUN_MS = 10000;
 export const EXEC_MS = RUN_MS - 500; // A script that hangs fails before its run is dropped, so the failure counts.
@@ -91,13 +92,15 @@ export class Collector {
     // For Prompts: { session, file }, where `file` is null until the main transcript exists. Null without a session. It
     // isn't in the result, which would then change with every line Claude writes.
     this.transcript = null;
+    /** What was typed in the session, for "Your messages". It reads and keeps nothing until it's turned on. */
+    this.prompts = new Prompts({ now, ask: reader.messages ? (file, options) => reader.messages(file, options) : null });
     this.failures = 0;
     this.files = new Map(); // path -> { stamp, size, inode, at, data, failures }
     this.agents = new Map(); // id -> the fields used from its meta.json
     this.owed = null; // While the runs have no time for everything: the paths that none of them has read yet.
     /** What the last run left unread: whether something failed, whether the next one can go on with what there was no time
-     *  for, and from when on a big transcript can be read again. */
-    this.left = { failed: false, more: false, big: null };
+     *  for, from when on a big transcript can be read again, and whether there was no time for the messages. */
+    this.left = { failed: false, more: false, big: null, messages: false };
   }
 
   /** Null when there is nothing new to say: not visible, a run is still going, or this run was dropped. The same
@@ -108,12 +111,16 @@ export class Collector {
   async collect(terminal, { visible = true } = {}) {
     const started = this.now();
     if (!visible || (this.run && started - this.run.started < RUN_MS)) return null;
-    const run = (this.run = { started });
+    const run = (this.run = { started, asked: this.prompts.begin(this.transcript?.file) });
     let result;
     try { result = await this.read(terminal, run); } catch { result = { state: "unreadable" }; }
     if (this.run !== run) return null; // It took too long, and another run took over.
     this.run = null;
-    if (run.transcript !== undefined) this.transcript = run.transcript; // Also when something else couldn't be read.
+    // Also when something else couldn't be read.
+    if (run.transcript !== undefined) {
+      this.transcript = run.transcript;
+      if (run.asked) this.prompts.take(run.asked, run.transcript, run.messages);
+    }
     const isGood = Boolean(this.good) && this.good.terminal === terminal && this.good.session === this.session;
     if (result.state === "loading") {
       this.failures = 0;
@@ -141,13 +148,24 @@ export class Collector {
     return this.result;
   }
 
+  /** Turns "Your messages" on or off. True if that is a change. */
+  showMessages(on) {
+    return this.prompts.turn(on);
+  }
+
+  /** Call it after each collect(), without waiting for it: what was typed may take a run of its own. True when `prompts`
+   *  may have something new to show. */
+  readMessages() {
+    return this.prompts.read(this.transcript);
+  }
+
   async read(terminal, run) {
     if (!TERMINAL.test(terminal)) { run.transcript = null; return { state: "none" }; }
     const at = this.now(), { branches } = this.reader;
     const known = new Map([...this.files].map(([path, { stamp, size, inode, at: before }]) => [path, { stamp, size, inode, recent: Math.abs(at - before) < BIG_MS }]));
     const timeLeft = () => Math.min(EXEC_MS, Math.max(1, this.run.started + EXEC_MS - this.now())); // The clock may have gone back.
-    this.left = { failed: true, more: false, big: null };
-    const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft, owed: this.owed });
+    this.left = { failed: true, more: false, big: null, messages: false };
+    const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft, owed: this.owed, messages: run.asked && { due: run.asked.due } });
     const { session, metas, transcripts, fresh, failed, incomplete, unfinished } = seen;
     if (session === null) return { state: "unreadable" };
     if (!session) { this.left.failed = false; run.transcript = null; return { state: "none" }; }
@@ -160,6 +178,8 @@ export class Collector {
     }
     if (!transcripts) return { state: "unreadable" };
     run.transcript = { session: session.id, file: transcripts.get("main") ?? null };
+    run.messages = seen.messages;
+    const isMissing = Boolean(run.asked?.due && run.transcript.file && !seen.messages);
 
     const tried = new Set(staleFiles(seen, known).map((file) => file.path));
     const missing = [...transcripts.values()].some(({ path }) => !fresh.has(path) && !this.files.has(path));
@@ -181,7 +201,7 @@ export class Collector {
     const unread = [...transcripts.values()].filter(({ path, stamp }) => files.get(path)?.stamp !== stamp);
     const waiting = unread.filter(({ path }) => !tried.has(path)).map(({ path }) => files.get(path).at + BIG_MS);
     const isLeft = more ? failed.length > 0 : unread.length > waiting.length;
-    this.left = { failed: Boolean(incomplete) || isLeft || [...metas.values()].some(({ fields }) => !fields), more, big: waiting.length ? Math.min(...waiting) : null };
+    this.left = { failed: Boolean(incomplete) || isLeft || [...metas.values()].some(({ fields }) => !fields), more, big: waiting.length ? Math.min(...waiting) : null, messages: isMissing && !unfinished };
     // What was read is kept above, so the next run only has to read the rest.
     if (incomplete || (unfinished && !more) || failed.some((path) => !files.has(path))) return { state: "unreadable" };
     if ([...files.values()].some((file) => file.failures >= FAILURES)) {

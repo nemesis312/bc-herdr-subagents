@@ -1,39 +1,19 @@
-// What you typed: the real script against made-up transcripts, and when the reader runs it.
+// What you typed: the real reader of this system against made-up transcripts, and when it's read. Every reader must give the
+// same messages. What only one of them can be asked is in reader-mac.test.js and reader-windows.test.js.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import test, { afterEach, beforeEach } from "node:test";
+import { appendFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { Collector } from "../mods/subagents/collect.js";
 import { clean, parsePrompts, Prompts } from "../mods/subagents/prompts.js";
-import { BRANCH, LIST, PROMPTS, READ } from "../mods/subagents/script.js";
+import { NEW, PROJECT, SECRET, SIDE, START, calls, folder, home, lines, main, meta, outputs, register, transcript as agent, write } from "./made-up.js";
+import { CANT_LOCK, Reader, claude, exec, lock, startClaudes } from "./system.js";
 
-const ROOT = process.getuid() === 0 && "root can read everything";
-const SECRET = "s3cret-value";
+startClaudes();
 const PATH = "./-p/session.jsonl";
-const START = Date.parse("2026-01-01T10:00:00.000Z");
 const at = (seconds) => new Date(START + seconds * 1000).toISOString();
 const QUEUED = "aaaaaaaa-1111-4111-8111-111111111111";
-
-let home, outputs, uuid;
-beforeEach(() => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "subagents-")));
-  outputs = [];
-  uuid = 0;
-});
-afterEach(() => rmSync(home, { recursive: true, force: true }));
-
-const exec = (command, args, { timeout }) => new Promise((done) => execFile(command, args, { timeout }, (error, stdout, stderr) => {
-  outputs.push(stdout + stderr);
-  done({ code: error ? error.code ?? 1 : 0, stdout, stderr });
-}));
-function write(content) {
-  const file = join(home, ".claude/projects", PATH);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, content);
-  return file;
-}
-const lines = (...entries) => entries.map((entry) => JSON.stringify(entry) + "\n").join("");
+let uuid = 0;
 
 // The order of the fields is the one Claude Code writes.
 const user = (seconds, content, extra) => ({ parentUuid: null, isSidechain: false, promptId: "p", type: "user", message: { role: "user", content }, uuid: `u${++uuid}`, timestamp: at(seconds), ...extra });
@@ -46,18 +26,34 @@ const block = (text) => ({ type: "text", text });
 const image = (data = "aGk=") => ({ type: "image", source: { type: "base64", media_type: "image/png", data } });
 const result = (content, extra) => user(50, [{ type: "tool_result", tool_use_id: "toolu_1", content }], extra);
 
-const reader = (options) => new Prompts({ exec, home, ...options });
 const transcript = (stamp = "1:1:1", { session = "a", size = 1, inode = "1", path = PATH } = {}) => ({ session, file: { path, stamp, size, inode } });
-/** What the reader says for a transcript, oldest first. */
+/** A collector with the section on, and a refresh of it. */
+function reading({ on = true, now } = {}) {
+  register(claude);
+  const c = new Collector({ reader: new Reader({ exec, home, now }), now });
+  c.showMessages(on);
+  return c;
+}
+async function refresh(c) {
+  await c.collect("t1c");
+  return c.readMessages();
+}
+/** What the reader says for a transcript. */
+async function promptsOf(content, options) {
+  main(content);
+  const c = reading(options);
+  await refresh(c);
+  return c.prompts;
+}
+/** The same, oldest first. */
 async function read(...entries) {
-  write(entries.every((entry) => typeof entry === "string") ? entries.join("") : lines(...entries));
-  const prompts = reader();
-  await prompts.read(transcript());
-  assert.equal(prompts.state, prompts.messages.length ? "ok" : "empty");
-  return prompts.messages.reverse();
+  const { state, messages } = await promptsOf(entries.every((entry) => typeof entry === "string") ? entries.join("") : lines(...entries));
+  assert.equal(state, messages.length ? "ok" : "empty");
+  return messages.reverse();
 }
 const texts = async (...entries) => (await read(...entries)).map((message) => message.text);
-const stateOf = async (content) => { write(content); const prompts = reader(); await prompts.read(transcript()); return prompts.state; };
+const stateOf = async (content) => (await promptsOf(content)).state;
+const printed = () => outputs.join("").split("\n").filter((line) => line.startsWith("P\t"));
 
 test("messages, queued messages, slash commands and shell commands, in order", async () => {
   const messages = await read(
@@ -159,7 +155,7 @@ test("images keep their text, and their data stays in the shell", async () => {
     typed(4, [image(data), block("One"), image(data), block("Two")]),
   );
   assert.deepEqual(messages.map(({ text, images }) => [text, images]), [["Look [Image #1]", 1], ["", 2], ["And this", 1], ["One\nTwo", 2]]);
-  assert.ok(outputs[0].length < 500);
+  assert.ok(outputs.every((output) => !output.includes(SECRET) && output.length < 2000));
 });
 
 test("a copy of a transcript in a tool's result adds nothing", async () => {
@@ -175,10 +171,8 @@ test("a copy of a transcript in a tool's result adds nothing", async () => {
 });
 
 test("the latest 200, newest first", async () => {
-  write(lines(user(0, command("/clear")), ...Array.from({ length: 205 }, (_, i) => typed(i + 1, `n${i + 1}`))));
-  const prompts = reader();
-  await prompts.read(transcript());
-  assert.deepEqual([prompts.messages.length, prompts.messages[0].text, prompts.messages.at(-1).text], [200, "n205", "n6"]);
+  const { messages } = await promptsOf(lines(user(0, command("/clear")), ...Array.from({ length: 205 }, (_, i) => typed(i + 1, `n${i + 1}`))));
+  assert.deepEqual([messages.length, messages[0].text, messages.at(-1).text], [200, "n205", "n6"]);
 });
 
 test("a text over 10,000 bytes has only its time", async () => {
@@ -193,36 +187,25 @@ test("a text over 10,000 bytes has only its time", async () => {
 
 test("huge lines are read soon", async () => {
   const code = '  "key": "va\\\\lue",\n\tconst x = {"a": [1]};\n\\', long = code.repeat(2e6 / code.length);
-  write(lines(typed(1, [block("Go"), image("A".repeat(5e6))]), typed(2, long), typed(3, "x", { extra: Array(3e5).fill(1) }), typed(4, "\n".repeat(4900)), typed(5, "<pasted_content id=".repeat(500))));
-  const prompts = reader(), started = performance.now();
-  await prompts.read(transcript());
+  const content = lines(typed(1, [block("Go"), image("A".repeat(5e6))]), typed(2, long), typed(3, "x", { extra: Array(3e5).fill(1) }), typed(4, "\n".repeat(4900)), typed(5, "<pasted_content id=".repeat(500)));
+  const started = performance.now(), { messages } = await promptsOf(content);
   assert.ok(performance.now() - started < 5000);
-  assert.equal(prompts.messages.length, 5);
+  assert.equal(messages.length, 5);
 });
 
 test("only time, kind and text leave the shell", async () => {
   const extra = { cwd: `/${SECRET}`, gitBranch: SECRET, sessionId: SECRET, toolUseResult: { stdout: SECRET } };
-  write(lines(
+  await promptsOf(lines(
     typed(1, "Mine", extra), typed(2, [block("Mine too"), image(SECRET)], { ...extra, uuid: SECRET }), { ...queued(3, "Queued", { source_uuid: `q${SECRET}`, imagePasteIds: [SECRET] }), ...extra },
     user(4, `${command("/model")}`, extra), user(5, `<command-message>${SECRET}</command-message>\n<command-name>/x</command-name>`, extra), user(6, `<bash-input>ls</bash-input><bash-stdout>${SECRET}</bash-stdout>`, extra),
     user(7, `<bash-stdout>${SECRET}</bash-stdout>`), said(8, [block(SECRET)]), result(SECRET, extra), user(9, SECRET, { origin: { kind: "peer" } }), user(9, SECRET), typed(9, SECRET, { isSidechain: true }),
     typed(9, `<hc from="${SECRET}">${SECRET}</hc>`), typed(10, "x", { timestamp: SECRET }),
   ) + JSON.stringify(typed(11, SECRET)).slice(0, -5));
-  await reader().read(transcript());
-  assert.equal(outputs[0], [[1, "message", 0, "Mine"], [2, "message", 1, "Mine too"], [3, "message", 0, "Queued"], [4, "command", 0, "/model"], [5, "command", 0, "/x"], [6, "shell", 0, "!ls"]]
-    .map(([seconds, kind, images, text]) => `P\t${at(seconds)}\t${kind}\t${images}\t0\t${text}\n`).join("") + "P\t\tmessage\t0\t0\tx\n");
+  assert.deepEqual(printed(), [...[[1, "message", 0, "Mine"], [2, "message", 1, "Mine too"], [3, "message", 0, "Queued"], [4, "command", 0, "/model"], [5, "command", 0, "/x"], [6, "shell", 0, "!ls"]]
+    .map(([seconds, kind, images, text]) => `P\t${at(seconds)}\t${kind}\t${images}\t0\t${text}`), "P\t\tmessage\t0\t0\tx"]);
 
-  // Nor in an error: the path has folder names.
-  outputs = [];
-  await reader().read(transcript("1:1:1", { path: `./-${SECRET}/session.jsonl` }));
-  write(lines(user(1, SECRET)));
-  await reader().read(transcript());
-  assert.deepEqual(outputs, ["", ""]);
-});
-
-test("the other scripts don't have the lines that let text out", () => {
-  for (const script of [LIST, READ, BRANCH]) for (const word of ["typed(", "queued_command", "human", "bash-input"]) assert.ok(!script.includes(word), word);
-  assert.ok(PROMPTS.includes("typed(depth"));
+  await promptsOf(lines(user(1, SECRET)));
+  for (const output of outputs) assert.ok(!output.includes(SECRET));
 });
 
 test("nothing typed yet is not the same as a format that changed", async () => {
@@ -242,13 +225,12 @@ test("nothing typed yet is not the same as a format that changed", async () => {
 });
 
 test("a half-written last line waits for the next read", async () => {
-  const next = lines(typed(2, "Second")), prompts = reader();
-  const file = write(lines(typed(1, "First")) + next.slice(0, -4));
-  await prompts.read(transcript("1"));
+  const next = lines(typed(2, "Second")), file = main(lines(typed(1, "First")) + next.slice(0, -4)), c = reading(), { prompts } = c;
+  await refresh(c);
   assert.deepEqual(prompts.messages.map(({ text }) => text), ["First"]);
   const [{ id }] = prompts.messages;
   appendFileSync(file, next.slice(-4));
-  assert.equal(await prompts.read(transcript("2")), true);
+  assert.equal(await refresh(c), true);
   assert.deepEqual(prompts.messages.map(({ text }) => text), ["Second", "First"]);
   assert.equal(prompts.messages[1].id, id, "an open message stays the same one");
 });
@@ -260,26 +242,122 @@ test("each message has its own id", () => {
   assert.equal(new Set(messages.map((each) => each.id)).size, 3);
 });
 
-test("a file that can't be read", { skip: ROOT }, async () => {
-  chmodSync(write(lines(typed(1, "Go"))), 0);
-  const prompts = reader();
-  await prompts.read(transcript());
-  assert.equal(prompts.state, "unreadable");
-  assert.deepEqual(outputs, [""]);
+test("a file that can't be read", { skip: CANT_LOCK }, async () => {
+  lock(main(lines(typed(1, "Go"))));
+  const c = reading();
+  await refresh(c);
+  assert.equal(c.prompts.state, "unreadable");
+  assert.deepEqual(printed(), []);
 });
 
-test("a program left behind ends on its own", async () => {
-  write(lines(typed(1, "Go")));
-  const endless = PROMPTS.replace(/awk "\$@" '/, "$&BEGIN { while (1) x++ } ").replace("ulimit -t 10", "ulimit -t 1");
-  const started = performance.now();
-  const { code } = await exec("/bin/sh", ["-c", endless, "subagents", home, PATH], { timeout: 20000 });
-  assert.ok(code !== 0 && performance.now() - started < 15000);
+test("escapes in any form, CRLF and invisible characters", async () => {
+  const raw = (text) => lines(typed(1, "@")).replace('"@"', `"${text}"`);
+  assert.deepEqual(await texts(raw("\\u00f1 \\ud83d\\ude00 \\u0022q\\u0022 \\u005cn \\/ \\u000a."), raw("\\\\u00f1")), ['ñ 😀 "q" \\n / \n.', "\\u00f1"]);
+  assert.deepEqual(await texts(typed(1, "half \ud83d"), typed(2, "\u0000a\u001b[31m\u0001\u0002\u007f\u0101\u0102\u0103")), ["half \ud83d", "a[31m\u0101\u0102\u0103"]);
+  assert.deepEqual(await texts(typed(1, "a\r\nb"), typed(2, "\u2028I\u2028"), typed(3, "I")), ["a\nb", "\u2028I\u2028", "I"]);
+  assert.deepEqual(await texts(lines(typed(1, "One"), user(2, command("/x", "y"))).replaceAll("\n", "\r\n")), ["One", "/x y"], "lines that end as on Windows");
+  // As stored, \\u00f1 takes 6 bytes.
+  assert.deepEqual(await texts(raw("\\u00f1".repeat(1666)), raw("\\u00f1".repeat(1667))), ["ñ".repeat(1666), null]);
+});
+
+test("the limit, to the byte", async () => {
+  const fits = [`${"x".repeat(9998)}"y`, `"${"x".repeat(9999)}`, "\\".repeat(5000), "\n".repeat(4999) + "x", "😀".repeat(2500), `${"x".repeat(9998)}"`];
+  const long = [`${"x".repeat(9999)}"`, `"${"x".repeat(10000)}`, `${"\\".repeat(5000)}x`, "😀".repeat(2500) + "x"];
+  assert.deepEqual((await texts(...[...fits, ...long].map((text, i) => typed(i, text)))).map((text) => text?.length ?? null), [...fits.map((text) => text.replace(/^\n+x$/, text).length), ...long.map(() => null)]);
+  assert.deepEqual(await texts(typed(1, [block("x".repeat(5000)), block("y".repeat(5000))]), typed(2, [block("x".repeat(5000)), block("y".repeat(5001))])), [`${"x".repeat(5000)}\n${"y".repeat(5000)}`, null]);
+});
+
+test("a command in a list of blocks counts only if nothing else was typed", async () => {
+  const listed = user(1, [block(command("/model"))]);
+  assert.deepEqual(await texts(listed), ["/model"]);
+  assert.deepEqual(await texts(user(1, "No mark"), listed), ["/model"]);
+  assert.deepEqual(await texts(listed, typed(2, "Go")), ["Go"]);
+});
+
+test("only the main transcript is read for this", async () => {
+  main(lines(typed(1, "Mine")));
+  meta("a1");
+  agent("a1", lines(typed(1, SECRET), user(2, command(`/${SECRET}`))));
+  const c = reading();
+  await refresh(c);
+  assert.deepEqual(c.prompts.messages.map(({ text }) => text), ["Mine"]);
+  assert.ok(!outputs.join("").includes(SECRET));
+});
+
+test("with the section off nothing is read, and turning it off drops the text", async () => {
+  const file = main(lines(typed(1, SECRET))), c = reading({ on: false });
+  const isHere = () => JSON.stringify([c.prompts, c.transcript, c.left, c.result]).includes(SECRET);
+  assert.equal(await refresh(c), false);
+  assert.deepEqual([calls.includes("messages"), c.prompts.state, c.prompts.messages], [false, null, []]);
+  assert.ok(!outputs.join("").includes(SECRET));
+
+  assert.equal(c.showMessages(true), true);
+  assert.equal(c.showMessages(true), false);
+  assert.equal(await refresh(c), true, "though nothing changed");
+  assert.deepEqual(c.prompts.messages.map(({ text }) => text), [SECRET]);
+  assert.equal(await refresh(c), false);
+  assert.equal(outputs.filter((output) => output.includes(SECRET)).length, 1, "read once");
+
+  c.showMessages(false);
+  assert.ok(!isHere());
+  appendFileSync(file, lines(typed(2, "More")));
+  const before = outputs.length;
+  await refresh(c);
+  assert.ok(!outputs.slice(before).join("").includes(SECRET) && !isHere());
+
+  // Off while a read is going on.
+  c.showMessages(true);
+  const going = refresh(c);
+  if (c.prompts.ask) while (!c.prompts.run) await new Promise(setImmediate);
+  c.showMessages(false);
+  await going;
+  assert.deepEqual([c.prompts.state, isHere()], [null, false]);
+  assert.ok(outputs.slice(before).join("").includes(SECRET), "it had been read");
+});
+
+test("a hidden panel reads nothing", async () => {
+  main(lines(typed(1, "Go")));
+  const c = reading();
+  assert.equal(await c.collect("t1c", { visible: false }), null);
+  assert.equal(await c.readMessages(), false);
+  assert.deepEqual(calls, []);
+});
+
+test("after /clear it starts again, and a session without a transcript has nothing typed yet", async () => {
+  main(lines(typed(1, "Before")));
+  const c = reading(), said = async () => { await refresh(c); return [c.prompts.state, c.prompts.messages.map(({ text }) => text)]; };
+  assert.deepEqual(await said(), ["ok", ["Before"]]);
+  register(claude, { sessionId: SIDE });
+  assert.deepEqual(await said(), ["empty", []]);
+  main(lines(user(1, command("/clear")), typed(2, "After")), SIDE);
+  assert.deepEqual(await said(), ["ok", ["After"]]);
+});
+
+test("a transcript that moves to another folder keeps its messages", async () => {
+  const file = main(lines(typed(1, "Go"))), c = reading();
+  await refresh(c);
+  write("projects/-other/.keep", "");
+  renameSync(file, join(home, ".claude", `${folder(NEW, "-other")}.jsonl`));
+  await refresh(c);
+  assert.deepEqual([c.prompts.state, c.prompts.messages[0].text], ["ok", "Go"]);
+});
+
+test("messages that can't be understood leave the agents alone", async () => {
+  main(lines(user(1, "No mark")));
+  meta("a1");
+  const c = reading();
+  for (let i = 0; i < 5; i++) {
+    await c.collect("t1c");
+    await c.readMessages();
+    assert.deepEqual([c.prompts.state, c.result.state, c.result.agents.length, c.left.failed], ["unreadable", "ok", 1, false]);
+  }
 });
 
 // From here on, when the reader runs the script, with a made-up one and a made-up clock.
 function fake() {
   const state = { now: 0, runs: [] };
-  state.prompts = new Prompts({ home: "/h", now: () => state.now, exec: (_command, args, options) => new Promise((done, fail) => state.runs.push({ args, options, fail, done: (text, code = 0) => done({ code, stdout: text ? `P\t${at(1)}\tmessage\t0\t0\t${text}\n` : "", stderr: "" }) })) });
+  state.prompts = new Prompts({ now: () => state.now, ask: (file, options) => new Promise((done, fail) => state.runs.push({ file, options, fail, done: (text, code = 0) => done(code ? null : text ? `P\t${at(1)}\tmessage\t0\t0\t${text}\n` : "") })) });
+  state.prompts.turn(true);
   state.texts = () => state.prompts.messages.map(({ text }) => text);
   /** One read from start to end. False when the script didn't run. */
   state.go = async (next, text, code) => {
@@ -297,7 +375,7 @@ test("it reads only when asked, and when the transcript changes", async () => {
   assert.equal(await f.prompts.read(null), false);
   assert.equal(f.runs.length, 0);
   assert.equal(await f.go(transcript("1"), "a"), true);
-  assert.deepEqual([f.runs[0].args.slice(2), f.runs[0].options.timeout], [["subagents", "/h", PATH], 9500]);
+  assert.deepEqual([f.runs[0].file.path, f.runs[0].options.timeout], [PATH, 9500]);
   assert.equal(await f.go(transcript("1"), "b"), false);
   assert.equal(await f.go(transcript("2"), "c"), true);
   assert.deepEqual([f.prompts.state, f.texts()], ["ok", ["c"]]);
@@ -307,12 +385,14 @@ test("dropping the text also discards a read that is going", async () => {
   const f = fake();
   await f.go(transcript("1"), "a");
   const reading = f.prompts.read(transcript("2"));
-  f.prompts.drop();
+  f.prompts.turn(false);
   assert.deepEqual([f.prompts.state, f.texts()], [null, []]);
   f.runs[1].done("late");
   assert.equal(await reading, false);
   assert.deepEqual([f.prompts.state, f.texts()], [null, []]);
   assert.ok(!JSON.stringify(f.prompts).includes("late"));
+  assert.equal(await f.go(transcript("2"), "b"), false, "nothing is read while it's off");
+  f.prompts.turn(true);
   assert.equal(await f.go(transcript("2"), "b"), true, "turned on again");
   assert.deepEqual(f.texts(), ["b"]);
 });

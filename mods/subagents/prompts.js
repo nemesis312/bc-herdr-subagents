@@ -1,7 +1,6 @@
-// Reads what you typed in a session: the only text of yours the mod takes from a transcript. It stays in this object, and
-// never goes into an error. No Herdr imports, so Node can test it.
+// What you typed in a session: the only text of yours the mod takes from a transcript. It stays in this object, and never
+// goes into an error. When to read is decided here, and how is the reader's business. No Herdr imports, so Node can test it.
 import { BIG, BIG_MS, EXEC_MS, FAILURES, RUN_MS, decode } from "./collect.js";
-import { PROMPTS } from "./script.js";
 
 // Claude Code puts a long paste between two tags with the same ID, and blank lines around them. It hides the tags too.
 const PASTE = /<pasted_content id="([0-9a-f]+)">\n([^]*?)\n?<\/pasted_content id="\1">/g;
@@ -12,7 +11,7 @@ export function clean(text) {
   return (bare === text ? text : bare.replace(/^\n+|\n+$/g, "")).replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\n\t]/gu, "");
 }
 
-/** The script's output as messages, newest first. */
+/** A reader's `P` lines as messages, newest first. docs/reader.md describes them. */
 export function parsePrompts(stdout) {
   const messages = [], times = new Map();
   for (const line of stdout.split("\n")) {
@@ -29,15 +28,26 @@ export function parsePrompts(stdout) {
 }
 
 export class Prompts {
-  constructor({ exec, home, now = Date.now }) {
-    this.exec = exec;
-    this.home = home;
+  /** `ask(file, { timeout })` reads the messages of a transcript in a run of its own, and gives its `P` lines, or null if it
+   *  can't. Without it they come with the collector's refreshes, through begin() and take(). */
+  constructor({ ask = null, now = Date.now } = {}) {
+    this.ask = ask;
     this.now = now;
+    this.on = false; // Whether the section is on. Nothing is read or kept while it isn't.
     this.drop();
   }
 
-  /** Forgets all text, and ignores a read that is still going. For when the section is off. */
+  /** Turns the section on or off. Off, it forgets all text. True if that is a change. */
+  turn(on) {
+    if (on === this.on) return false;
+    this.on = on;
+    this.drop();
+    return true;
+  }
+
+  /** Forgets all text, and ignores a read that is still going. */
   drop() {
+    this.changed = Boolean(this.state); // Whether there is something new to draw since the last read().
     this.session = null;
     this.file = null; // The transcript as it was when `messages` were read.
     this.run = null;
@@ -47,48 +57,79 @@ export class Prompts {
     this.messages = []; // { id, at, kind, images, text }. `text` is null if it's too long to show, and "" for only images.
   }
 
-  /** Reads the collector's `transcript` if it changed. Nothing runs unless this is called. True when `state` or `messages`
-   *  may have changed. */
+  /** Reads the collector's `transcript` if it changed and that takes a run of its own. Call it after each collect(). True
+   *  when `state` or `messages` may have changed since the last time. */
   async read(transcript) {
-    const before = this.state;
-    if (transcript?.session !== this.session) this.drop();
-    if (!transcript) return before !== null;
-    const { session, file } = transcript;
-    this.session = session;
-    if (!file) {
-      // One that was there is being moved, so what it said still holds.
-      if (!this.file && !this.run && !this.failures) this.state = "empty";
-      return this.state !== before;
-    }
-    const started = this.now();
-    if ((this.run && Math.abs(started - this.run.started) < RUN_MS) || !this.isDue(file)) return this.state !== before;
+    if (this.on) this.follow(transcript);
+    const file = transcript?.file, started = this.now();
+    if (!this.on || !this.ask || !file || (this.run && Math.abs(started - this.run.started) < RUN_MS) || !this.isDue(file)) return this.news();
     const run = (this.run = { started });
+    let lines = null;
     this.at = started;
-    let messages = null;
-    try {
-      const { code, stdout } = await this.exec("/bin/sh", ["-c", PROMPTS, "subagents", this.home, file.path], { timeout: EXEC_MS });
-      if (code === 0) messages = parsePrompts(stdout);
-    } catch { /* It took too long. */ }
+    try { lines = await this.ask(file, { timeout: EXEC_MS }); } catch { /* It took too long. */ }
     if (this.run !== run) return false; // The text was dropped, or another read took over.
+    this.settle(file, lines);
+    return this.news();
+  }
+
+  /** For a refresh that brings the messages. Null if it must not, and otherwise what take() wants back. `due` says that
+   *  they must be read though the transcript, as it was `last` listed, didn't change. */
+  begin(last) {
+    if (!this.on || this.ask || (this.failures >= FAILURES && !this.waited)) return null;
+    return (this.run = { started: this.now(), due: !last || this.isDue(last) });
+  }
+
+  /** What that refresh found: `{ file, lines }`, or nothing if it didn't look. */
+  take(run, transcript, found) {
+    if (this.run !== run) return; // The text was dropped meanwhile, or another refresh took over.
     this.run = null;
-    if (messages) {
+    this.follow(transcript); // It may have found another session.
+    if (!found) return;
+    this.at = run.started;
+    this.settle(found.file, found.lines);
+  }
+
+  news() {
+    const { changed } = this;
+    this.changed = false;
+    return changed;
+  }
+
+  /** Another session, or none, has nothing of the one before. */
+  follow(transcript) {
+    if ((transcript?.session ?? null) !== this.session) this.drop();
+    if (!transcript) return;
+    this.session = transcript.session;
+    // A transcript that was there is being moved, so what it said still holds.
+    if (transcript.file || this.file || this.run || this.failures || this.state === "empty") return;
+    this.state = "empty";
+    this.changed = true;
+  }
+
+  settle(file, lines) {
+    this.run = null;
+    this.changed = true;
+    if (lines !== null) {
       this.file = file;
       this.failures = 0;
-      this.messages = messages;
-      this.state = messages.length ? "ok" : "empty";
+      this.messages = parsePrompts(lines);
+      this.state = this.messages.length ? "ok" : "empty";
     } else if (++this.failures >= FAILURES || !this.file) {
       this.file = null;
       this.messages = [];
       this.state = "unreadable";
     }
-    return true;
+  }
+
+  get waited() {
+    return Math.abs(this.now() - this.at) >= BIG_MS;
   }
 
   isDue({ path, stamp, size, inode }) {
-    const last = this.file, waited = Math.abs(this.now() - this.at) >= BIG_MS;
-    if (this.failures) return this.failures < FAILURES || waited;
+    const last = this.file;
+    if (this.failures) return this.failures < FAILURES || this.waited;
     if (!last || last.path !== path) return true;
     const growing = last.inode === inode && size >= last.size;
-    return last.stamp !== stamp && (waited || !growing || size <= BIG);
+    return last.stamp !== stamp && (this.waited || !growing || size <= BIG);
   }
 }

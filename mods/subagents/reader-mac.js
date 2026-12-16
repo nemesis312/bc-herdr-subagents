@@ -2,7 +2,7 @@
 // in docs/reader.md. `exec` comes in as an argument, so Node can test this without Herdr.
 import { Branches } from "./branches.js";
 import { parseList, parseRead, pickSession, staleFiles } from "./collect.js";
-import { BRANCH, LIST, READ } from "./script.js";
+import { BRANCH, LIST, PROMPTS, READ } from "./script.js";
 
 const READERS = 4; // Reading is all CPU: four processes load the largest session seen (about 750 MB) in under 2 s.
 // On the first load, the most one process gets at a time. Nothing is known of a run that had no time for all its files, so
@@ -49,6 +49,12 @@ export class MacReader {
     const { code, stdout } = await this.run(script, args, { timeout: timeLeft() });
     if (code !== 0) throw new Error(`The script ended with ${code}`);
     return stdout;
+  }
+
+  /** What was typed in a transcript, in a run of its own, so nothing waits for it. Null if it can't be understood. */
+  async messages({ path }, options) {
+    const { code, stdout } = await this.run(PROMPTS, [path], options);
+    return code === 0 ? stdout : null;
   }
 
   async refresh(terminal, { session: last, known, timeLeft }) {

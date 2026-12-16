@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import nodeTest from "node:test";
 import { Collector } from "../mods/subagents/collect.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
-import { BRANCH, LIST, READ } from "../mods/subagents/script.js";
+import { BRANCH, LIST, PROMPTS, READ } from "../mods/subagents/script.js";
 import { NEW, PROJECT, SIDE, calls, home, keepsTheLastGood, lines, main, meta, outputs, register, said, tokens, transcript, usage, write } from "./made-up.js";
 import { claude, exec, lookUp, other, startClaudes } from "./system-mac.js";
 
@@ -284,4 +284,36 @@ test("a lookup stopped at any point leaves nothing running", async () => {
     assert.deepEqual(group(), [], `stopped after ${ms} ms`);
   }
   assert.ok(reading > 0);
+});
+
+test("what was typed has a script and a run of its own, only while the section is on", async () => {
+  const runs = [], file = `./-p/${NEW}.jsonl`, answers = { [LIST]: `S\t${NEW}\t1\tcli\tbusy\nF 1:2:3 ${file}\n`, [READ]: `T\t${file}\t\t\t0\t\t\t\t\t\t0\n`, [PROMPTS]: "P\t\tmessage\t0\t0\tHi\n" };
+  const of = (on) => {
+    runs.length = 0;
+    const c = new Collector({ now: () => 0, reader: new MacReader({ home: "/h", now: () => 0, exec: async (...run) => { runs.push(run); return { code: 0, stdout: answers[run[1][1]] ?? "" }; } }) });
+    c.showMessages(on);
+    return c.collect("t1c").then((result) => c.readMessages()).then((isNew) => ({ isNew, prompts: c.prompts, all: [...runs] }));
+  };
+  const off = await of(false), on = await of(true);
+  assert.deepEqual([off.isNew, off.prompts.messages, off.all.some(([, args]) => args[1] === PROMPTS)], [false, [], false]);
+  assert.deepEqual(on.all, [...off.all, ["/bin/sh", ["-c", PROMPTS, "subagents", "/h", file], { timeout: 9500 }]], "the other runs are the same");
+  assert.deepEqual([on.isNew, on.prompts.messages[0].text], [true, "Hi"]);
+});
+
+test("the other scripts don't have the lines that let text out", () => {
+  for (const script of [LIST, READ, BRANCH]) for (const word of ["typed(", "queued_command", "human", "bash-input"]) assert.ok(!script.includes(word), word);
+  assert.ok(PROMPTS.includes("typed(depth"));
+});
+
+test("what was typed isn't in an error, nor the path", async () => {
+  const { code, stdout, stderr } = await exec("/bin/sh", ["-c", PROMPTS, "subagents", home, "./-private/x.jsonl"], { timeout: 5000 });
+  assert.deepEqual([code !== 0, stdout + stderr], [true, ""]);
+});
+
+test("a program that PROMPTS leaves behind ends on its own", async () => {
+  main(lines(said("msg_1", 1, usage(1))));
+  const endless = PROMPTS.replace(/awk "\$@" '/, "$&BEGIN { while (1) x++ } ").replace("ulimit -t 10", "ulimit -t 1");
+  const started = performance.now();
+  const { code } = await exec("/bin/sh", ["-c", endless, "subagents", home, `./${PROJECT}/${NEW}.jsonl`], { timeout: 20000 });
+  assert.ok(code !== 0 && performance.now() - started < 15000);
 });

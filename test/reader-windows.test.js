@@ -220,6 +220,156 @@ test("a folder that may not answer has its own run, and nothing waits for it", a
   assert.equal(state.runs.filter(({ given }) => given["-Branch"]).length, 2, "again after 30 s");
 });
 
+// --- What you typed, in the same run as the rest.
+
+const typed = (text, code = 0) => [...(code ? [] : [`P\t2099-01-01T10:00:00Z\tmessage\t0\t0\t${text}`]), `M\t${FILE}\t${code}`];
+const ALL = [...LIST, META, read(FILE), read(`${AGENT}.jsonl`)];
+const messagesOf = (state) => [state.collector.prompts.state, state.collector.prompts.messages.map(({ text }) => text)];
+/** One that shows the messages: the script gives them when it reads the main transcript. */
+function showing(list = () => LIST) {
+  const state = fake();
+  state.said = () => typed("Hi");
+  state.answer = (given) => {
+    const reads = !given["-Main"] || given["-Again"] || !given["-Same"];
+    return text(...list(), ...(given["-Main"] ? [] : [META, read(`${AGENT}.jsonl`)]), ...(reads ? [read(FILE), ...("-Prompts" in given ? state.said() : [])] : []));
+  };
+  return state;
+}
+
+test("messages: without the section, the runs are what they were, and on they get one more word", async () => {
+  const off = showing(), on = showing();
+  on.collector.showMessages(true);
+  for (const state of [off, on]) for (const ms of [0, 5000, 25000]) await state.collect(ms);
+  assert.ok(off.runs.every(({ args }) => !args.join(" ").includes("Prompts")));
+  assert.deepEqual(on.runs.map(({ args }) => args), off.runs.map(({ args }) => [...args, "-Prompts"]));
+  assert.deepEqual([messagesOf(off), messagesOf(on)], [[null, []], ["ok", ["Hi"]]]);
+  assert.deepEqual(on.collector.result, off.collector.result);
+});
+
+test("messages: turned on though nothing changed, the transcript is read once", async () => {
+  const cases = [
+    [LIST, undefined, "among the newest"],
+    [LIST.map((line) => line.replace("3:2:1", "3:20:1")), "7", "older than the newest"],
+    [LIST.map((line) => line.replace("9:8:7", "21000000:8:7")), undefined, "a big one that was read a moment ago"],
+  ];
+  for (const [list, again, name] of cases) {
+    const state = showing(() => list);
+    await state.collect();
+    const before = state.collector.result;
+    state.collector.showMessages(true);
+    assert.equal(await state.collect(1000), before, "the agents don't change");
+    const { given } = state.runs.at(-1);
+    assert.deepEqual([given["-First"], given["-Again"], given["-Wait"], /:8:7/.test(given["-Same"])], ["7", again, undefined, false], name);
+    assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
+    const runs = state.runs.length;
+    await state.collect(1000);
+    assert.deepEqual([state.runs.length, state.runs.at(-1).given["-First"], state.runs.at(-1).given["-Again"]], [runs + 1, undefined, undefined], "once");
+  }
+});
+
+test("messages: turned off while a run is going, what it found is dropped, also if it's on again", async () => {
+  const state = showing();
+  for (const again of [false, true]) {
+    state.collector.showMessages(true);
+    const going = state.collect();
+    state.collector.showMessages(false);
+    if (again) state.collector.showMessages(true);
+    await going;
+    assert.deepEqual(messagesOf(state), [null, []]);
+    assert.ok(!JSON.stringify([state.collector.prompts, state.reader.last, state.collector.left, state.collector.result]).includes("Hi"));
+  }
+  await state.collect();
+  assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
+});
+
+test("messages: what can't be understood fails alone", async () => {
+  const state = showing();
+  state.collector.showMessages(true);
+  state.said = () => typed("", 1);
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await state.collect(5000)).state, "ok");
+    assert.deepEqual([messagesOf(state), state.collector.left.failed, state.collector.left.messages], [["unreadable", []], false, false]);
+  }
+  await state.collect(5000);
+  assert.ok(!state.runs.at(-1).args.includes("-Prompts"), "then it rests for 10 s");
+  state.said = () => []; // An answer without its M line is no answer.
+  await state.collect(10000);
+  assert.deepEqual(messagesOf(state), ["unreadable", []]);
+  state.said = () => typed("Hi");
+  await state.collect(10000);
+  assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
+});
+
+test("messages: if the whole run fails, the next ones go without them for a minute", async () => {
+  const state = showing(), { answer } = state;
+  state.collector.showMessages(true);
+  state.answer = (given, args) => (args.at(-1) === WHY ? "failed" : "-Prompts" in given ? Promise.reject(new Error("timeout")) : answer(given, args));
+  assert.equal((await state.collect()).state, "unreadable");
+  for (let i = 0; i < 3; i++) assert.equal((await state.collect(5000)).state, "ok", "the agents are read");
+  assert.deepEqual([messagesOf(state), state.runs.filter(({ given }) => "-Prompts" in given).length], [["unreadable", []], 1]);
+  state.answer = answer;
+  await state.collect(60000);
+  assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
+});
+
+test("messages: a load in parts, and no time for them", async () => {
+  const state = fake();
+  state.collector.showMessages(true);
+  state.answer = ({ "-Main": main }) => (main ? text(...LIST, META, read(FILE), ...typed("Hi")) : text(...LIST, META, read(`${AGENT}.jsonl`), "I"));
+  assert.deepEqual([await state.collect(), messagesOf(state)], [{ state: "loading" }, [null, []]]);
+  assert.deepEqual([(await state.collect()).state, messagesOf(state)], ["ok", ["ok", ["Hi"]]]);
+
+  // Nothing else is missing: the agents are fine, and only the messages need another run.
+  const later = fake();
+  let cut = false;
+  later.answer = (given) => text(...(cut ? [...LIST.slice(0, 3), "F 6:9:4 " + `${AGENT}.jsonl`, read(`${AGENT}.jsonl`), "I"] : ALL));
+  await later.collect();
+  later.collector.showMessages(true);
+  cut = true;
+  assert.equal((await later.collect()).state, "ok");
+  assert.deepEqual([messagesOf(later), later.collector.left.failed, later.collector.left.more, later.collector.left.messages], [[null, []], false, false, true]);
+});
+
+test("messages: after /clear, and when the transcript moves", async () => {
+  const state = showing();
+  state.collector.showMessages(true);
+  await state.collect();
+  const other = (line) => line.replaceAll(NEW, OLD).replaceAll(":7 ", ":77 ");
+  state.answer = () => text(...[...ALL, ...typed("New")].map(other));
+  await state.collect();
+  assert.deepEqual([state.collector.transcript.session, messagesOf(state)], [OLD, ["ok", ["New"]]]);
+
+  const moved = (line) => other(line).replaceAll("./-p/", "./-q/");
+  let runs = 0;
+  state.answer = (given) => text(...(runs++ ? [...ALL, ...typed("Moved")] : LIST).map(moved));
+  await state.collect(5000);
+  assert.deepEqual([runs, messagesOf(state)], [2, ["ok", ["Moved"]]], "the second run brings them");
+  assert.ok("-Prompts" in state.runs.at(-1).given);
+});
+
+test("messages: a text can't pass for another line", async () => {
+  const state = showing();
+  state.collector.showMessages(true);
+  state.said = () => typed("\u2028I\u2028E\\n");
+  assert.equal((await state.collect()).state, "ok");
+  assert.deepEqual([messagesOf(state), state.collector.left.more], [["ok", ["\u2028I\u2028E\n"]], false]);
+});
+
+test("real: the messages of the main transcript, and only when asked", real, async () => {
+  register(claude());
+  const entry = (text) => ({ ...asked(1, text), isSidechain: false, origin: { kind: "human" } });
+  main(lines(entry(`Say "${SECRET}" ñ`), { ...said("msg_1", 2, usage(5)), effort: "high" }));
+  meta("a1");
+  transcript("a1", lines(entry("An agent's")));
+  const front = ["-Foreground", claude().pid], own = (text) => text.split("\n").filter((line) => !/^[PM]\t/.test(line)).join("\n");
+  const off = await run(home, ...front), on = await run(home, ...front, "-Prompts");
+  assert.doesNotMatch(off.stdout, /^[PM]\t/m);
+  assert.ok(!off.stdout.includes(SECRET));
+  assert.equal(own(on.stdout), off.stdout, "the other lines are the same");
+  const rows = on.stdout.split("\n").filter((line) => /^[PM]\t/.test(line));
+  assert.deepEqual([rows[0], rows.length, /^M\t.*\t0$/.test(rows[1]), on.stderr], [`P\t2099-01-01T10:00:01.000Z\tmessage\t0\t0\tSay \u0001${SECRET}\u0001 ñ`, 2, true, ""]);
+});
+
 test("the script can be read by PowerShell 5.1 and by anyone, and does nothing a virus would", () => {
   const script = readFileSync(fileURLToPath(new URL("../mods/subagents/reader.ps1", import.meta.url)), "latin1");
   assert.match(script, /^[\x20-\x7e\r\n]+$/, "only ASCII");
@@ -702,7 +852,7 @@ test("real: nothing private is in Windows' log", real, async () => {
   copyFileSync(SCRIPT, join(mod, "reader.ps1"));
   symlinkSync(at, join(home, word, "link"), "dir"); // So that its branch has a run of its own.
   register(claude(), { sessionId: session });
-  write(`${folder(session, project)}.jsonl`, lines({ ...said("msg_1", 1, usage(1)), cwd: at }));
+  write(`${folder(session, project)}.jsonl`, lines({ ...asked(1, word), isSidechain: false, origin: { kind: "human" } }, { ...said("msg_1", 1, usage(1)), cwd: at }));
   const agent = (n) => `${folder(session, project)}/subagents/agent-${id}${n}`;
   for (const n of [1, 2]) {
     write(`${agent(n)}.meta.json`, JSON.stringify({ agentType: word, description: word }));
@@ -710,12 +860,14 @@ test("real: nothing private is in Windows' log", real, async () => {
   }
   let now = Date.now();
   const c = collector({ script: join(mod, "reader.ps1"), now: () => now });
+  c.showMessages(true);
   for (let i = 0; i < 4; i++) {
     assert.equal((await c.collect("t1c")).agents[0].type, word);
     write(`${agent(1)}.jsonl`, lines({ ...said("msg_2", 1, usage(3 + i)), cwd: at }));
     now += 31000;
   }
   await Promise.all(lookups);
+  assert.equal(c.prompts.messages[0].text, word);
   writeFileSync(join(mod, "reader.ps1"), "if (");
   await c.collect("t1c"); // Why it failed is asked for too.
   assert.ok(lookups.length > 0);

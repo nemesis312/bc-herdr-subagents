@@ -14,8 +14,8 @@ export const START = Date.parse("2099-01-01T10:00:00.000Z");
 export const at = (seconds) => new Date(START + seconds * 1000).toISOString();
 
 export let home;
-// What the system's exec() did in this test: all output, "list" or the paths read for each run, and the branch lookups,
-// as nothing in the mod waits for those.
+// What the system's exec() did in this test: all output, "list", "messages" or the paths read for each run, and the branch
+// lookups, as nothing in the mod waits for those.
 export const outputs = [], calls = [], lookups = [];
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "subagents-"));

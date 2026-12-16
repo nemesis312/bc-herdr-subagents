@@ -16,6 +16,7 @@ const MOST_DUE = 100; // Branches to ask about in one run. The script looks up f
 const AGAIN_MS = 30000;
 // A folder on the network has a run of its own, which includes starting PowerShell.
 const APART = { again: AGAIN_MS, limit: 5000, atOnce: 4 };
+const ALONE_MS = 60000; // After a run with messages that failed, how long the agents are read without them.
 const NO_CLAUDE_FOLDER = 3, REFUSED = 4, UNKNOWN = 5, APART_CODE = 6, CHOSEN = 5;
 
 // Whether the script may run, or why it didn't, without looking at error messages, as those are translated. Commands are
@@ -83,6 +84,12 @@ export function parseBranches(stdout) {
   return new Map(rows.map(([, path, code, name]) => [path, { code: Number(code), name }]));
 }
 
+/** The `P` lines, or null if the `M` line of that transcript says they can't be understood. Undefined without one. */
+export function parseMessages(stdout, path) {
+  const rows = stdout.split("\n"), code = rows.map((line) => line.split("\t")).find(([kind, of]) => kind === "M" && of === path)?.[2];
+  return code === undefined ? undefined : code === "0" ? rows.filter((line) => line.startsWith("P\t")).join("\n") : null;
+}
+
 /** What the script gets about the files of the last run, as reader.ps1 describes. Windows logs it, several times for each
  *  start, so it's short and has no paths or IDs. `listed` has those files by path, `read` the stamp of each one that was
  *  read, `waiting` the big ones read a moment ago, and `due` the paths of those whose branch is due. `started` is when
@@ -123,6 +130,7 @@ export class WindowsReader {
     this.last = { listed: new Map(), main: null, started: 0 }; // What the last run listed.
     this.unfinished = false; // Whether the last run had no time for every transcript.
     this.metas = new Map(); // path -> { stamp, fields } of each meta.json, so the script reads only those that change
+    this.failedAt = -Infinity; // When a run that also picked the messages failed, in case that was why.
     /** Why the last run couldn't read anything: null if it could, "forbidden" if this PC doesn't allow scripts, "marked"
      *  if Windows marked the file as downloaded, and "failed" for anything else. */
     this.problem = null;
@@ -156,7 +164,7 @@ export class WindowsReader {
     } catch { return "failed"; }
   }
 
-  async refresh(terminal, { known, timeLeft, owed }, second = false) {
+  async refresh(terminal, { known, timeLeft, owed, messages }, second = false) {
     const processes = this.processes(terminal);
     if (!processes) return { session: undefined };
     this.terminal = terminal;
@@ -172,17 +180,26 @@ export class WindowsReader {
     const args = [...processes, "-Budget", `${Math.max(1, Math.round(timeout - SAVE_MS))}`];
     // The small ones go first, so while some keep changing, a big one would never get its turn.
     const [first] = [...(owed ?? [])].map((path) => this.last.listed.get(path)).filter(Boolean).sort((a, b) => b.size - a.size);
-    if (first) args.push("-First", first.inode);
-    const used = [this.powershell, ...OPTIONS, ...ALLOW, "-File", ".\\reader.ps1", ...args].reduce((sum, arg) => sum + arg.length + 3, 100);
+    // A failure here must not keep the agents from being read, so for a while it goes without the messages.
+    const picks = Boolean(messages) && Math.abs(started - this.failedAt) >= ALONE_MS, again = picks && messages.due ? this.last.main : null;
+    if (first ?? again) args.push("-First", (first ?? again).inode);
+    const last = picks ? ["-Prompts"] : [];
+    const used = [this.powershell, ...OPTIONS, ...ALLOW, "-File", ".\\reader.ps1", ...args, ...last].reduce((sum, arg) => sum + arg.length + 3, 100);
     const read = new Map([...known, ...this.metas].map(([path, { stamp }]) => [path, stamp]));
+    if (again) read.delete(again.path); // Then the script reads it, though it didn't change.
     const idOf = (path) => /\/agent-([0-9a-f]+)\./.exec(path)?.[1], finished = new Set([...this.metas].filter(([, { fields }]) => fields.finished).map(([path]) => idOf(path)));
-    const waiting = [...known].filter(([path, { recent, size }]) => recent && size > BIG && !finished.has(idOf(path))).map(([, file]) => file);
+    const waiting = [...known].filter(([path, { recent, size }]) => recent && size > BIG && path !== again?.path && !finished.has(idOf(path))).map(([, file]) => file);
     const text = describe({ ...this.last, read, waiting, due: this.branches.due(), room: LONGEST - used });
     let result;
-    try { result = await this.run([...args, ...text], timeout); } catch (error) { this.problem = "failed"; throw error; }
+    try { result = await this.run([...args, ...text, ...last], timeout); } catch (error) {
+      this.problem = "failed";
+      if (picks) this.failedAt = this.now();
+      throw error;
+    }
     const { code, stdout } = result;
     if (code !== 0) {
       this.problem = code === NO_CLAUDE_FOLDER ? null : code === CHOSEN ? "forbidden" : await this.why(timeLeft());
+      if (picks && this.problem === "failed") this.failedAt = this.now();
       this.allowed = this.problem === null || this.problem === "failed"; // Otherwise the next refresh asks first.
       throw new Error(`The script ended with ${code}`);
     }
@@ -202,18 +219,24 @@ export class WindowsReader {
     // Until everything is read nobody takes them, so those of the runs before are kept.
     this.branches.found = new Map([...(second || this.unfinished ? this.branches.found : []), ...parseBranches(stdout)]);
     const { files, failed: refused } = parseRead(stdout), stale = new Set(staleFiles(list, known).map(({ path }) => path));
-    const fresh = new Map([...files].filter(([path]) => stale.has(path))), failed = refused.filter((path) => stale.has(path)), unfinished = /^I$/m.test(stdout);
+    const fresh = new Map([...files].filter(([path]) => stale.has(path))), failed = refused.filter((path) => stale.has(path)), isCut = stdout.split("\n").includes("I");
+    // Messages that there was no time for are nothing that the agents miss.
+    const unfinished = isCut && (!again || [...stale].some((path) => !fresh.has(path) && !failed.includes(path)));
     this.unfinished = unfinished;
+    const main = this.last.main, lines = picks && main ? parseMessages(stdout, main.path) : undefined;
+    const answer = (lines) => (lines === undefined ? undefined : { file: main, lines });
     const seen = { session, metas: list.metas, transcripts: list.transcripts, fresh, failed, unfinished };
+    // Without an answer they couldn't be read, unless there was no time.
+    if (messages && main) seen.messages = answer(lines === undefined && !isCut && (messages.due || stale.has(main.path)) ? null : lines);
     // The script only knows marks, so it takes a file that was moved, as happens after /clear, for the one that was read.
     // Now that its path is here, a second run reads it. This is rare.
     const skipped = [...stale].some((path) => !fresh.has(path) && !failed.includes(path));
     if (!skipped || unfinished || second || timeLeft() < 3 * SAVE_MS) return seen;
     const stamps = new Map([...list.transcripts.values()].filter(({ path }) => fresh.has(path)).map((file) => [file.path, file]));
-    const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft }, true);
+    const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft, messages: lines === undefined && messages ? { due: true } : null }, true);
     if (next.session?.id !== session.id) return next;
     // What the first run read still counts, unless the file changed since then.
     const same = [...next.transcripts.values()].filter(({ path, stamp }) => stamps.get(path)?.stamp === stamp).map(({ path }) => [path, fresh.get(path)]);
-    return { ...next, fresh: new Map([...same, ...next.fresh]) };
+    return { ...next, fresh: new Map([...same, ...next.fresh]), messages: next.messages ?? answer(lines) };
   }
 }
