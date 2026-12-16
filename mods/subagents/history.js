@@ -2,6 +2,7 @@
 import { div } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
 import { head, textButton } from "./head.js";
+import { cut, visible } from "./prompts.js";
 
 const LINE = 18; // Of the text, in pixels. Two of them are the height of a preview.
 
@@ -23,10 +24,10 @@ function drawRow({ id, time, pictures, text, note, start, isCode, copied }, t, f
 
   const isOpen = text !== null, name = `message${time && ` from ${time}`}`;
   const button = line(Button.new(`message-${id}`)).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.hover))
-    .accessibility_label(`${isOpen ? "Close" : "Open"} ${name}: ${start.slice(0, 100)}`).on_click((_event, cx) => onOpen(id, cx));
+    .accessibility_label(`${isOpen ? "Close" : "Open"} ${name}: ${cut(start, 100)}`).on_click((_event, cx) => onOpen(id, cx));
   if (!isOpen) return button.child(words.max_h(2 * LINE).overflow_hidden().child(div().min_w(0).child(start))).child(beside);
   return v_flex().min_w(0).rounded(6).bg(t.chrome).overflow_hidden()
-    .child(button.child(words.child(text.replaceAll("\t", "    ")))) // Only what is shown: a tab may have no width.
+    .child(button.child(words.child(visible(text).replaceAll("\t", "    ")))) // Only what is shown: a tab may have no width.
     // Not inside the button, or a click on Copy would also close it.
     .child(h_flex().gap(8).px(8).pb(8).items_center()
       .child(small(div().flex_1().min_w(0).truncate()).child(facts.join(" · ")))

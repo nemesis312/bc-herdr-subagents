@@ -8,7 +8,7 @@ import nodeTest from "node:test";
 import { Collector } from "../mods/subagents/collect.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
 import { BRANCH, LIST, PROMPTS, READ } from "../mods/subagents/script.js";
-import { NEW, PROJECT, SIDE, calls, home, keepsTheLastGood, lines, main, meta, outputs, register, said, tokens, transcript, usage, write } from "./made-up.js";
+import { NEW, PROJECT, SIDE, START, calls, home, keepsTheLastGood, lines, main, meta, outputs, register, said, tokens, transcript, usage, write } from "./made-up.js";
 import { claude, exec, lookUp, other, startClaudes } from "./system-mac.js";
 
 // Windows has none of these tools, and its reader has its own file.
@@ -24,6 +24,63 @@ test("each script gets its arguments and its time limit", async () => {
   assert.equal((await c.collect("t1c")).state, "empty");
   const sh = (timeout, script, ...args) => ["/bin/sh", ["-c", script, "subagents", "/h", ...args], { timeout }];
   assert.deepEqual(runs, [sh(9500, LIST, "t1c", ""), sh(9500, LIST, "t1c", NEW), sh(9500, READ, file), sh(2000, BRANCH, file)]);
+});
+
+test("what Herdr says about the terminal's processes goes to the script, if it's numbers", async () => {
+  const of = async (pids) => {
+    const runs = [];
+    await new Collector({ reader: new MacReader({ home: "/h", pids, exec: async (_command, args) => { runs.push(args.slice(4)); return { code: 0, stdout: "" }; } }) }).collect("t1c");
+    return runs[0];
+  };
+  assert.deepEqual(await of(() => ({ foreground: 12, own: 10 })), ["t1c", "", "12", "10"]);
+  assert.deepEqual(await of(() => ({ own: 10 })), ["t1c", "", "", "10"]);
+  for (const none of [undefined, () => null, () => ({}), () => ({ foreground: "1; id", own: -1 })]) assert.deepEqual(await of(none), ["t1c", ""]);
+});
+
+/** A terminal's own process with a Claude in it. */
+async function startTerminal(t) {
+  const code = 'const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); console.log(child.pid); setInterval(() => {}, 1000)';
+  const own = spawn(process.execPath, ["-e", code], { env: { HC_TERMINAL_ID: "t1c" }, stdio: ["ignore", "pipe", "ignore"] });
+  const pid = Number(await new Promise((done) => own.stdout.once("data", done)));
+  t.after(() => { process.kill(pid); own.kill(); });
+  return { own, inside: { pid } };
+}
+
+test("of several Claudes with this terminal's variable, the one in front counts, then one the terminal started", async (t) => {
+  const { own, inside } = await startTerminal(t), typed = (text) => lines({ type: "user", message: { role: "user", content: text }, uuid: text, timestamp: "2099-01-01T10:00:00Z", origin: { kind: "human" } });
+  main(typed("other"));
+  main(typed("mine"), SIDE);
+  // An editor started from the tab has one of its own, which is older.
+  register(claude);
+  register(inside, { sessionId: SIDE, startedAt: START + 1000 });
+  const of = async (pids) => {
+    const c = new Collector({ reader: new MacReader({ exec, home, pids: () => pids }) });
+    c.showMessages(true);
+    const { session } = await c.collect("t1c");
+    await c.readMessages();
+    return [session.id, c.prompts.state, c.prompts.messages.map(({ text }) => text)];
+  };
+  const mine = [SIDE, "ok", ["mine"]], unsure = [NEW, "unsure", []];
+  assert.deepEqual(await of({ foreground: inside.pid, own: own.pid }), mine);
+  assert.deepEqual(await of({ foreground: inside.pid }), mine);
+  assert.deepEqual(await of({ foreground: own.pid, own: own.pid }), mine, "a shell in front");
+  assert.deepEqual(await of({ foreground: claude.pid, own: own.pid }), [NEW, "ok", ["other"]]);
+  calls.length = 0;
+  for (const pids of [null, { foreground: 1 }, { foreground: own.pid, own: 999999 }, { own: process.pid }]) assert.deepEqual(await of(pids), unsure, JSON.stringify(pids));
+  assert.ok(!calls.includes("messages"), "they aren't even read");
+  register(inside, { sessionId: SIDE, entrypoint: "sdk-cli" });
+  for (const pids of [null, { foreground: inside.pid, own: own.pid }]) assert.deepEqual(await of(pids), [NEW, "ok", ["other"]], "claude -p");
+  write(`sessions/${inside.pid}.json`, "{");
+  await assert.rejects(of({ foreground: inside.pid }), "the one in front is being written");
+  assert.deepEqual(await of(null), unsure);
+});
+
+test("a process that took the number of a closed Claude isn't it", async () => {
+  main(lines(said("msg_1", 1, usage(1))));
+  for (const [startedAt, state] of [[Date.now(), "empty"], [Date.now() - 3600e3, "none"]]) for (const pids of [undefined, () => ({ foreground: claude.pid })]) {
+    register(claude, { startedAt });
+    assert.equal((await new Collector({ reader: new MacReader({ exec, home, pids }) }).collect("t1c")).state, state);
+  }
 });
 
 test("after /clear, nothing of the former session stays when the new one can't be listed", async () => {

@@ -11,12 +11,15 @@ const HERDR = ["gpui-kit", "gpui-base", "herdr"];
 module.registerHooks?.({ resolve: (name, context, next) => (HERDR.includes(name) ? { url: import.meta.url, shortCircuit: true } : next(name, context)) });
 
 // gpui-kit and gpui-base. An element keeps the last arguments of every call.
+/** Herdr throws at half of a character, and then nothing of the panel is drawn. */
+const whole = (value) => { if (typeof value === "string") assert.ok(value.isWellFormed(), "half of a character"); };
 function element(path) {
   const node = { path, calls: {}, kids: [] };
   const add = (kids) => { for (const kid of kids) { assert.ok(kid != null, "nothing empty is drawn"); node.kids.push(kid.node ?? kid); } };
   const self = new Proxy({}, { get: (_, name) => {
     if (name === "node") return node;
     return (...args) => {
+      args.flat().forEach(whole);
       if (name === "when") { if (args[0]) args[1](self); }
       else if (name === "child") add(args);
       else if (name === "children") add(args[0]);
@@ -33,7 +36,7 @@ export const PathBuilder = { stroke: div };
 globalThis.window = { paint_path: div };
 
 // herdr
-let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, noWindow, wsl, runs, watches, check, userHome;
+let saved, zoom, claude, alsoOpen, now, limitsFile, reads, visible, tabInFront, system, noWindow, wsl, runs, watches, check, userHome;
 const open = new Set(); // The panels on screen.
 const redrawAll = () => { for (const panel of open) panel.dirty = true; };
 export const checking = () => false, closeOverlay = () => {}, run = () => {}, home = () => userHome, props = () => ({ tab: "s1" });
@@ -45,7 +48,7 @@ export const exec = (command, args, options) => {
   if (args.at(-1) === WHY && !runs.length) return Promise.resolve({ code: 0, stdout: `${check}\r\n`, stderr: "" });
   return new Promise((done) => runs.push({ command, args, options, done }));
 };
-export const terminals = () => { onWindows("terminals()"); return [{ address: "t1", pid: 10, foreground: { pid: 12 } }]; };
+export const terminals = () => { assert.ok(!wsl, "another system's processes"); return [{ address: "t1", pid: 10, foreground: { pid: 12 } }]; };
 export const appHome = () => "C:\\Users\\me\\.config\\herdr-app";
 export const watchFolder = (path) => {
   onWindows("watching");
@@ -55,7 +58,7 @@ export const watchFolder = (path) => {
   return watch;
 };
 export const focused = () => ({ tab: tabInFront }), window = () => (noWindow ? null : { visible, platform: system }), settings = () => ({ zoom, wsl });
-export const panes = () => (claude ? [{ tab: "s1", app: "claude-code", terminal: "t1", title: "✳ Add export", focused: true }] : []);
+export const panes = () => [...(claude ? [{ tab: "s1", app: "claude-code", terminal: "t1", title: "✳ Add export", focused: true }] : []), ...alsoOpen];
 export const theme = () => new Proxy({}, { get: (_, color) => color });
 export const shared = (key) => saved[key];
 /** Like Herdr's: null without a file, and it rejects one it can't read. */
@@ -81,7 +84,7 @@ let Subagents;
 class Panel {
   constructor({ width = 500, height = 900, above = 36, below = 90 } = {}) {
     Object.assign(this, { width, height, above, below, data: session(), timers: [], later: [], copied: [], jobs: [], collects: 0, told: {}, wholes: [], dirty: true, asks: [], typed: "", stamp: 1 });
-    this.cx = { notify: () => { this.dirty = true; }, spawn: (job) => this.jobs.push(job), write_to_clipboard: (text) => this.copied.push(text),
+    this.cx = { notify: () => { this.dirty = true; }, spawn: (job) => this.jobs.push(job), write_to_clipboard: (text) => { whole(text); this.copied.push(text); },
       timer: { every: (_ms, job) => this.timers.push(job), after: (_ms, job) => this.later.push(job) } };
     this.view = new Subagents();
     this.view.init({}, this.cx);
@@ -165,7 +168,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
   });
   beforeEach(() => {
     [saved, zoom, claude, now, limitsFile, reads, visible, tabInFront] = [{}, 1, true, START, null, [], true, "s1"];
-    noWindow = false;
+    [noWindow, alsoOpen] = [false, []];
     [system, wsl, runs, watches, check, userHome] = ["macos", undefined, [], new Set(), "failed", "/home/me"];
     open.clear();
   });
@@ -446,6 +449,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
 
   const SECRET = "only-a-made-up-message", P = (seconds, text, { kind = "message", images = 0, long = 0 } = {}) => `P\t${new Date(START + seconds * 1000).toISOString()}\t${kind}\t${images}\t${long}\t${text}\n`;
   const turn = (on) => setShared("subagents.sections", ["agents", "limits", "usage", "messages"].map((id) => ({ id, on: id !== "messages" || on })));
+  const OTHER = { tab: "s3", terminal: "t0", title: "" };
   /** Everything the panel remembers and has drawn. */
   const holds = (one, words) => { const { sessions, view, key, copied } = one.view; return JSON.stringify([[...sessions.all.values()].map(({ collector }) => (collector?.collector ?? collector)?.prompts), view, key, copied]).includes(words) || text(one.root).includes(words); };
 
@@ -490,6 +494,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     }
     const [one, other] = panels;
     // A terminal it showed before, whose text is still there.
+    alsoOpen = [OTHER];
     const former = other.view.sessions.get("t0");
     former.collector = other.collector();
     former.collector.showMessages(true);
@@ -504,6 +509,20 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     for (const job of other.timers) job(other.cx);
     assert.deepEqual([other.view.sessions.all.size, other.asks, other.dirty], [2, [], true]);
     assert.equal(holds(other.draw(), SECRET), false);
+  });
+
+  test("what was typed in a terminal that closes is gone, also while the panel is hidden", async () => {
+    const one = await typing(P(1, SECRET)), former = one.view.sessions.get("t0");
+    [former.collector, alsoOpen] = [one.collector(), [OTHER, { tab: "s1", mod: "subagents" }]];
+    tabInFront = "s2";
+    for (const job of one.timers) job(one.cx);
+    assert.deepEqual([one.view.sessions.all.size, holds(one, SECRET)], [2, true]);
+    [alsoOpen, claude] = [alsoOpen.slice(1), false];
+    for (const job of one.timers) job(one.cx);
+    assert.deepEqual([[...one.view.sessions.all.keys()], holds(one.draw(), SECRET)], [[undefined], false]);
+    [claude, tabInFront] = [true, "s1"];
+    for (const job of one.timers) job(one.cx);
+    assert.equal(one.view.terminal, "t1", "and back");
   });
 
   test("turning it off throws away a read that is still going", async () => {
@@ -599,6 +618,32 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     answer(P(1, "Mine"));
     await reading;
     assert.ok(has(one.draw(), "Mine"));
+  });
+
+  test("Show all closes nothing, and going back to the latest 5 does", async () => {
+    const one = await typing(many(9));
+    one.click(`message-${idOf(9)}`);
+    one.click("all-messages");
+    assert.deepEqual([listed(one).length, Boolean(copyOf(one, 9))], [9, true]);
+    one.click(`message-${idOf(1)}`);
+    one.click("all-messages");
+    assert.deepEqual([listed(one), copyOf(one, 9)], [[9, 8, 7, 6, 5], undefined]);
+  });
+
+  test("half of a character never reaches Herdr, whatever is cut", async () => {
+    const one = await typing(P(1, `${"a".repeat(99)}😀`) + P(2, "half \\ud83d") + P(3, `${"a".repeat(999)}😀 b`));
+    assert.ok(row(one, 1).calls.accessibility_label[0].endsWith(`: ${"a".repeat(99)}`));
+    for (const seconds of [1, 2, 3]) one.click(`message-${idOf(seconds)}`);
+    one.click(`copy-${idOf(2)}`);
+    assert.deepEqual(one.copied, ["half \ufffd"]);
+  });
+
+  test("what could mislead shows as a mark in the preview, the open text and the label, and Copy is exact", async () => {
+    const TEXT = "rm \u202egpj.exe", SEEN = "rm \ufffdgpj.exe", one = await typing(P(1, TEXT));
+    assert.equal(text(row(one, 1)), SEEN + clockOf(1));
+    one.click(`message-${idOf(1)}`);
+    one.click(`copy-${idOf(1)}`);
+    assert.deepEqual([text(row(one, 1)), row(one, 1).calls.accessibility_label[0].split(": ")[1], one.copied], [SEEN, SEEN, [TEXT]]);
   });
 
   test("commands are in the terminal's font, and images and long texts say what they are", async () => {

@@ -227,13 +227,13 @@ export class WindowsReader {
     const answer = (lines) => (lines === undefined ? undefined : { file: main, lines });
     const seen = { session, metas: list.metas, transcripts: list.transcripts, fresh, failed, unfinished };
     // Without an answer they couldn't be read, unless there was no time.
-    if (messages && main) seen.messages = answer(lines === undefined && !isCut && (messages.due || stale.has(main.path)) ? null : lines);
+    if (messages && main && !session.unsure) seen.messages = answer(lines === undefined && !isCut && (messages.due || stale.has(main.path)) ? null : lines);
     // The script only knows marks, so it takes a file that was moved, as happens after /clear, for the one that was read.
     // Now that its path is here, a second run reads it. This is rare.
     const skipped = [...stale].some((path) => !fresh.has(path) && !failed.includes(path));
     if (!skipped || unfinished || second || timeLeft() < 3 * SAVE_MS) return seen;
     const stamps = new Map([...list.transcripts.values()].filter(({ path }) => fresh.has(path)).map((file) => [file.path, file]));
-    const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft, messages: lines === undefined && messages ? { due: true } : null }, true);
+    const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft, messages: lines === undefined && messages && !session.unsure ? { due: true } : null }, true);
     if (next.session?.id !== session.id) return next;
     // What the first run read still counts, unless the file changed since then.
     const same = [...next.transcripts.values()].filter(({ path, stamp }) => stamps.get(path)?.stamp === stamp).map(({ path }) => [path, fresh.get(path)]);

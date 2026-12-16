@@ -34,9 +34,10 @@ function inParts(paths, sizeOf) {
 }
 
 export class MacReader {
-  constructor({ exec, home, now = Date.now }) {
-    this.exec = exec;
-    this.home = home;
+  /** `pids(terminal)` gives that terminal's processes, as Herdr has them: `foreground`, the one in front, and `own`, the
+   *  one it started. Either may be missing. */
+  constructor({ exec, home, pids = () => null, now = Date.now }) {
+    Object.assign(this, { exec, home, pids });
     this.loaded = null; // The session whose transcripts have all been read once.
     this.branches = new Branches({ now, ask: (path, options) => this.run(BRANCH, [path], options) });
   }
@@ -58,12 +59,14 @@ export class MacReader {
   }
 
   async refresh(terminal, { session: last, known, timeLeft }) {
-    let list = parseList(await this.sh(timeLeft, LIST, terminal, last));
+    const { foreground, own } = this.pids(terminal) ?? {}, pid = (value) => (Number.isInteger(value) && value > 0 ? `${value}` : "");
+    const processes = pid(foreground) || pid(own) ? [pid(foreground), pid(own)] : [];
+    let list = parseList(await this.sh(timeLeft, LIST, terminal, last, ...processes));
     const session = pickSession(list.registry);
     if (!session) return { session };
     if (session.id !== last) {
       // The first run, or /clear: only now is it known which session's files to list.
-      try { list = parseList(await this.sh(timeLeft, LIST, terminal, session.id)); } catch { return { session }; }
+      try { list = parseList(await this.sh(timeLeft, LIST, terminal, session.id, ...processes)); } catch { return { session }; }
     }
     const { metas, transcripts } = list;
     const stale = staleFiles(list, known), sizeOf = new Map(stale.map(({ path, size }) => [path, size])), isFirst = this.loaded !== session.id;

@@ -125,6 +125,9 @@ test("pickSession", () => {
   assert.equal(pickSession([null]), null);
   assert.equal(pickSession([null, { ...entry, entrypoint: undefined, startedAt: 0 }, { ...entry, sessionId: "x", startedAt: 0 }, entry]).id, NEW, "a valid one is enough");
   assert.equal(pickSession([null, { ...entry, entrypoint: "sdk-cli" }]), null, "the broken one may be the session");
+  const other = { ...entry, sessionId: SIDE, startedAt: 2 }, unsure = (...all) => pickSession(all).unsure ?? false;
+  assert.deepEqual(pickSession([other, entry]), { id: NEW, startedAt: 1, status: "idle", unsure: true });
+  assert.deepEqual([unsure(entry, null), unsure(entry, { ...entry, startedAt: 2 }), unsure(entry, { ...other, entrypoint: "sdk-cli" })], [true, false, false]);
 });
 
 test("tokens count once per message, with its last value, and per model", async () => {
@@ -336,6 +339,13 @@ test("text from meta.json keeps its escapes", async () => {
   meta("a1", { description: 'Fix "a\\b"\tñ {"finished":true} \u2028', nested: { finished: true, agentType: "x" } });
   const [agent] = (await collector().collect("t1c")).agents;
   assert.deepEqual([agent.task, agent.type, agent.finished], ['Fix "a\\b"\tñ {"finished":true} \u2028', "Explore", false]);
+});
+
+test("half a character in a text becomes U+FFFD, as Herdr draws nothing with one", async () => {
+  register(claude);
+  meta("a1", { description: "half \ud83d", agentType: "\ude00x", model: "\ud83d" });
+  const [agent] = (await collector().collect("t1c")).agents;
+  assert.deepEqual([agent.task, agent.type, agent.model], ["half \ufffd", "\ufffdx", "\ufffd"]);
 });
 
 test("an agent whose worktree was removed still says it had one, and only while the panel is open which", async () => {

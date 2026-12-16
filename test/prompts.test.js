@@ -5,7 +5,7 @@ import { appendFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { Collector } from "../mods/subagents/collect.js";
-import { clean, history, parsePrompts, preview, Prompts } from "../mods/subagents/prompts.js";
+import { clean, cut, history, parsePrompts, preview, Prompts, visible } from "../mods/subagents/prompts.js";
 import { NEW, PROJECT, SECRET, SIDE, START, calls, folder, home, lines, main, meta, outputs, register, transcript as agent, write } from "./made-up.js";
 import { CANT_LOCK, Reader, claude, exec, lock, startClaudes } from "./system.js";
 
@@ -28,9 +28,9 @@ const result = (content, extra) => user(50, [{ type: "tool_result", tool_use_id:
 
 const transcript = (stamp = "1:1:1", { session = "a", size = 1, inode = "1", path = PATH } = {}) => ({ session, file: { path, stamp, size, inode } });
 /** A collector with the section on, and a refresh of it. */
-function reading({ on = true, now } = {}) {
+function reading({ on = true, now, exec: run = exec } = {}) {
   register(claude);
-  const c = new Collector({ reader: new Reader({ exec, home, now }), now });
+  const c = new Collector({ reader: new Reader({ exec: run, home, now }), now });
   c.showMessages(on);
   return c;
 }
@@ -141,7 +141,19 @@ test("text comes out exactly as typed", async () => {
 });
 
 test("control characters are removed, and line breaks are kept", () => {
+  assert.equal(clean("a\ud83d b\ude00 \ud83d\ude00 \ud83d\u0000\ude00"), "a\ufffd b\ufffd 😀 😀", "Herdr takes no half of a character");
   assert.equal(clean("a\u001b[31mb\u0000\u0007\u007f\u009bc\td\r\ne\rf\ng"), "a[31mbc\td\ne\nf\ng");
+});
+
+test("what could mislead shows as a mark, and emoji stay", () => {
+  const tags = (text) => [...text].map((char) => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join(""), END = "\u{e007f}", SCOTLAND = `\u{1f3f4}${tags("gbsct")}${END}`;
+  for (const char of [..."\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u{e0001}\u{e0041}\u{e007f}"]) assert.equal(visible(`a${char}b`), "a\ufffdb", char.codePointAt(0).toString(16));
+  const fine = `👩‍👩‍👧 🇵🇷 👍🏽 ${SCOTLAND} 🏴 ñ 日本 مرحبا`;
+  assert.equal(visible(fine), fine);
+  for (const text of [tags("run"), `🏳${tags("gbsct")}${END}`, `🏴${tags("gbsct")}`, `🏴${tags("run this")}${END}`]) assert.match(visible(text), /^(🏳|🏴)?\ufffd+$/u);
+  const text = `rm \u202egpj.exe ${tags("x")}`, message = { id: "1", at: null, kind: "message", images: 0, text: clean(text) };
+  const [row] = history({ collector: { prompts: { state: "ok", messages: [message] } }, opened: new Set(["1"]) }, START).rows;
+  assert.deepEqual([row.start, row.text], ["rm \ufffdgpj.exe \ufffd", text], "Copy has the exact text");
 });
 
 test("a paste shows without Claude Code's tags, and nothing in it is lost", async () => {
@@ -270,7 +282,7 @@ test("a file that can't be read", { skip: CANT_LOCK }, async () => {
 test("escapes in any form, CRLF and invisible characters", async () => {
   const raw = (text) => lines(typed(1, "@")).replace('"@"', `"${text}"`);
   assert.deepEqual(await texts(raw("\\u00f1 \\ud83d\\ude00 \\u0022q\\u0022 \\u005cn \\/ \\u000a."), raw("\\\\u00f1")), ['ñ 😀 "q" \\n / \n.', "\\u00f1"]);
-  assert.deepEqual(await texts(typed(1, "half \ud83d"), typed(2, "\u0000a\u001b[31m\u0001\u0002\u007f\u0101\u0102\u0103")), ["half \ud83d", "a[31m\u0101\u0102\u0103"]);
+  assert.deepEqual(await texts(typed(1, "half \ud83d"), typed(2, "\u0000a\u001b[31m\u0001\u0002\u007f\u0101\u0102\u0103")), ["half \ufffd", "a[31m\u0101\u0102\u0103"]);
   assert.deepEqual(await texts(typed(1, "a\r\nb"), typed(2, "\u2028I\u2028"), typed(3, "I")), ["a\nb", "\u2028I\u2028", "I"]);
   assert.deepEqual(await texts(lines(typed(1, "One"), user(2, command("/x", "y"))).replaceAll("\n", "\r\n")), ["One", "/x y"], "lines that end as on Windows");
   // As stored, \\u00f1 takes 6 bytes.
@@ -350,6 +362,33 @@ test("after /clear it starts again, and a session without a transcript has nothi
   assert.deepEqual(await said(), ["ok", ["After"]]);
 });
 
+test("another session drops the text at once, though nobody asks for the messages", async () => {
+  main(lines(typed(1, SECRET)));
+  const c = reading();
+  await refresh(c);
+  assert.equal(c.prompts.messages.length, 1);
+  register(claude, { sessionId: SIDE });
+  main(lines(typed(2, "After")), SIDE);
+  await c.collect("t1c"); // The panel was hidden meanwhile.
+  assert.ok(!JSON.stringify(c.prompts).includes(SECRET));
+  await c.readMessages();
+  assert.deepEqual(c.prompts.messages.map(({ text }) => text), ["After"]);
+});
+
+test("the text goes with the last good result, once the session can't be listed", async () => {
+  let broken = false, now = START;
+  main(lines(typed(1, "Go")));
+  const c = reading({ now: () => now, exec: (...args) => (broken ? Promise.reject(new Error("timeout")) : exec(...args)) }), kept = [];
+  await refresh(c);
+  broken = true;
+  for (let i = 0; i < 3; i++) { await refresh(c); kept.push([c.result.state, c.prompts.messages.length]); }
+  assert.deepEqual([kept, c.prompts.state, c.transcript], [[["empty", 1], ["empty", 1], ["unreadable", 0]], null, null]);
+  broken = false;
+  now += 60000; // For that long, Windows' reader leaves the messages out of its runs.
+  await refresh(c);
+  assert.deepEqual(c.prompts.messages.map(({ text }) => text), ["Go"]);
+});
+
 test("a transcript that moves to another folder keeps its messages", async () => {
   const file = main(lines(typed(1, "Go"))), c = reading();
   await refresh(c);
@@ -374,6 +413,7 @@ test("a preview has no line breaks or wide gaps, and never half a character", ()
   assert.equal(preview("\n\n  Fix\n\n\n\tthis   now \n"), "Fix this now");
   assert.equal(preview("a".repeat(999) + "😀"), "a".repeat(999));
   assert.equal(preview(" ".repeat(5000) + "late"), "late");
+  assert.deepEqual([cut("ab😀", 3), cut("ab😀", 4), cut("ab", 9)], ["ab", "ab😀", "ab"]);
 });
 
 test("what the section says for each state", () => {
@@ -384,6 +424,7 @@ test("what the section says for each state", () => {
   assert.deepEqual([of(null, { message: null }), of(null, { message: "Loading…" })], ["Loading…", "Loading…"], "the first read");
   assert.equal(of("empty", { message: null }), "Nothing typed in this session yet.");
   assert.deepEqual([of("unreadable", { message: null }), of(null, { message: "Windows blocked a file:", unreadable: true })], Array(2).fill("Can't read your messages."));
+  assert.equal(of("unsure", { message: null }), "Can't tell which Claude Code session is this tab's.");
 });
 
 test("the button counts the messages, and says so when there may be more than those", () => {
@@ -502,4 +543,42 @@ test("a first failure says so at once", async () => {
   assert.equal(f.prompts.state, "unreadable");
   await f.go(transcript("1"), "");
   assert.equal(f.prompts.state, "empty");
+});
+
+test("one that keeps failing is tried ever less often while it stays the same, and 10 s after it changes", async () => {
+  const f = fake(), tries = [];
+  for (const end = 1500e3; f.now < end; f.now += 1000) if (await f.go(transcript("1"), "", 4)) tries.push(f.now / 1000);
+  assert.deepEqual(tries, [0, 1, 2, 12, 42, 102, 402, 702, 1002, 1302]);
+  assert.equal(await f.go(transcript("2"), "", 4), true, "it changed");
+  f.now += 9999;
+  assert.equal(await f.go(transcript("3"), "", 4), false);
+  f.now += 1;
+  assert.equal(await f.go(transcript("3"), "a"), true);
+  assert.deepEqual(f.texts(), ["a"]);
+});
+
+test("the same when they come with the refreshes", () => {
+  const f = { now: 0 }, prompts = new Prompts({ now: () => f.now }), tries = [];
+  prompts.turn(true);
+  const go = (next) => {
+    const run = prompts.begin(next);
+    if (run) prompts.take(run, next, { file: next.file, lines: null });
+    return Boolean(run);
+  };
+  for (; f.now < 500e3; f.now += 1000) if (go(transcript("1"))) tries.push(f.now / 1000);
+  assert.deepEqual(tries, [0, 1, 2, 12, 42, 102, 402]);
+  assert.equal(go(transcript("2")), true, "it changed");
+});
+
+test("a session that may be another tab's shows nothing, and is read once it's known", async () => {
+  const f = fake(), unsure = { session: "a", file: null, unsure: true };
+  await f.go(transcript("1"), "a");
+  const reading = f.prompts.read(transcript("2"));
+  assert.equal(await f.go(unsure), false);
+  f.runs[1].done("late");
+  await reading;
+  assert.deepEqual([f.prompts.state, f.texts()], ["unsure", []]);
+  assert.equal(await f.prompts.read(unsure), false, "no news");
+  await f.go(transcript("2"), "b");
+  assert.deepEqual([f.prompts.state, f.texts()], ["ok", ["b"]]);
 });

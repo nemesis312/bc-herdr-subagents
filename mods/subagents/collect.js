@@ -16,18 +16,22 @@ const EMPTY = { first: null, last: null, models: {}, tool: null, reply: null, co
 
 const text = (value) => (typeof value === "string" && value ? value : null);
 const time = (value) => Date.parse(value) || null;
-// The scripts take JSON's escapes out of the way as control characters, which JSON itself can't contain.
+// The scripts take JSON's escapes out of the way as control characters, which JSON itself can't contain. Half of a
+// character, which an escape can be, becomes U+FFFD: Herdr draws nothing at all if one text has it.
 export const decode = (raw = "") => {
-  try { return text(JSON.parse(`"${raw.replaceAll("\u0001", '\\"').replaceAll("\u0002", "\\\\")}"`)); } catch { return null; }
+  try { return text(JSON.parse(`"${raw.replaceAll("\u0001", '\\"').replaceAll("\u0002", "\\\\")}"`)?.replace(/\p{Cs}/gu, "\ufffd")); } catch { return null; }
 };
 
-/** The session a terminal shows: undefined when Claude isn't there, null when its files can't be understood. */
+/** The session a terminal shows: undefined when Claude isn't there, null when its files can't be understood. It is
+ *  `unsure` if another one may be the terminal's just as well. */
 export function pickSession(registry) {
   // `claude -p` run inside the session has the same terminal, but another entrypoint.
-  const [entry] = registry.filter((entry) => entry?.entrypoint === "cli" && UUID.test(entry.sessionId) && Number.isFinite(entry.startedAt))
+  const all = registry.filter((entry) => !text(entry?.entrypoint) || entry.entrypoint === "cli");
+  const [entry] = all.filter((entry) => entry?.entrypoint === "cli" && UUID.test(entry.sessionId) && Number.isFinite(entry.startedAt))
     .sort((a, b) => a.startedAt - b.startedAt);
-  if (entry) return { id: entry.sessionId, startedAt: entry.startedAt, status: text(entry.status) };
-  return registry.some((entry) => !text(entry?.entrypoint) || entry.entrypoint === "cli") ? null : undefined;
+  if (!entry) return all.length ? null : undefined;
+  const unsure = all.some((each) => each?.sessionId !== entry.sessionId);
+  return { id: entry.sessionId, startedAt: entry.startedAt, status: text(entry.status), ...(unsure && { unsure }) };
 }
 
 export function parseList(stdout) {
@@ -89,8 +93,9 @@ export class Collector {
     this.reader = reader;
     this.now = now;
     this.session = "";
-    // For Prompts: { session, file }, where `file` is null until the main transcript exists. Null without a session. It
-    // isn't in the result, which would then change with every line Claude writes.
+    // For Prompts: { session, file }, where `file` is null until the main transcript exists. Null without a session, and
+    // `unsure` instead of a file if nobody knows whether it's this terminal's. It isn't in the result, which would then
+    // change with every line Claude writes.
     this.transcript = null;
     /** What was typed in the session, for "Your messages". It reads and keeps nothing until it's turned on. */
     this.prompts = new Prompts({ now, ask: reader.messages ? (file, options) => reader.messages(file, options) : null });
@@ -111,7 +116,7 @@ export class Collector {
   async collect(terminal, { visible = true } = {}) {
     const started = this.now();
     if (!visible || (this.run && started - this.run.started < RUN_MS)) return null;
-    const run = (this.run = { started, asked: this.prompts.begin(this.transcript?.file) });
+    const run = (this.run = { started, asked: this.prompts.begin(this.transcript) });
     let result;
     try { result = await this.read(terminal, run); } catch { result = { state: "unreadable" }; }
     if (this.run !== run) return null; // It took too long, and another run took over.
@@ -120,6 +125,7 @@ export class Collector {
     if (run.transcript !== undefined) {
       this.transcript = run.transcript;
       if (run.asked) this.prompts.take(run.asked, run.transcript, run.messages);
+      this.prompts.follow(run.transcript); // At once: a hidden panel won't call readMessages().
     }
     const isGood = Boolean(this.good) && this.good.terminal === terminal && this.good.session === this.session;
     if (result.state === "loading") {
@@ -131,7 +137,13 @@ export class Collector {
       this.good = { terminal, session: this.session };
     } else if (isGood && ++this.failures < FAILURES) {
       return this.result;
-    } else this.good = null;
+    } else {
+      this.good = null;
+      if (run.transcript === undefined) { // Nobody knows any more which session it is.
+        this.transcript = null;
+        this.prompts.follow(null);
+      }
+    }
     const key = JSON.stringify(result);
     if (key !== this.key) { this.key = key; this.result = result; }
     return this.result;
@@ -177,9 +189,11 @@ export class Collector {
       branches.forget("main");
     }
     if (!transcripts) return { state: "unreadable" };
-    run.transcript = { session: session.id, file: transcripts.get("main") ?? null };
+    run.transcript = session.unsure ? { session: session.id, file: null, unsure: true } : { session: session.id, file: transcripts.get("main") ?? null };
     run.messages = seen.messages;
-    const isMissing = Boolean(run.asked?.due && run.transcript.file && !seen.messages);
+    // Those of a session that was unsure until now weren't asked for.
+    const isDue = run.asked ? run.asked.due : this.transcript?.unsure && this.prompts.on && !this.prompts.ask;
+    const isMissing = Boolean(isDue && run.transcript.file && !seen.messages);
 
     const tried = new Set(staleFiles(seen, known).map((file) => file.path));
     const missing = [...transcripts.values()].some(({ path }) => !fresh.has(path) && !this.files.has(path));

@@ -92,9 +92,25 @@ const SCAN = scanner();
 const REGISTRY = SCAN + String.raw`
 { text = text $0 }
 END {
-  if (scan(text)) printf "S\t%s\t%s\t%s\t%s\n", top["sessionId"], plain["startedAt"], top["entrypoint"], top["status"]
-  else print "S"
+  if (!scan(text)) { print "S"; exit }
+  if (top["entrypoint"] != "" && top["entrypoint"] != "cli") exit
+  # The number of a Claude that has ended can be another process now. Two seconds, as both times are rounded.
+  if (born != "" && plain["startedAt"] != "" && born > plain["startedAt"] / 1000 + 2) exit
+  printf "S\t%s\t%s\t%s\t%s\n", top["sessionId"], plain["startedAt"], top["entrypoint"], top["status"]
 }`;
+
+// Of several "<pid> <tab> <line>", the lines of those that descend from the terminal's own process, or all if none does.
+// The list of every process comes first, and then an empty line.
+const DESCENDANTS = String.raw`
+$0 == "" { listed = 1; next }
+!listed { above[$1] = $2; next }
+{
+  pid = at = $1
+  for (steps = 0; at != own && at in above && steps < 100; steps++) at = above[at]
+  line[++n] = substr($0, length(pid) + 2)
+  if (at == own) { isBelow[n] = 1; some = 1 }
+}
+END { for (i = 1; i <= n; i++) if (!some || i in isBelow) print line[i] }`;
 
 const METAS = SCAN + String.raw`
 function flush() {
@@ -106,22 +122,40 @@ FNR == 1 { flush(); path = FILENAME }
 { text = text $0 }
 END { flush() }`;
 
-/** Arguments: home, terminal id, and the session id seen last time, or "". Prints:
- *    S <tab> session id, start, entrypoint, status    for each Claude process in that terminal. Only "S" if its file is incomplete
+/** Arguments: home, terminal id, the session id seen last time, or "", and if Herdr knows them, the numbers of the
+ *  terminal's process in front and of its own. Prints:
+ *    S <tab> session id, start, entrypoint, status    for each Claude that may be the terminal's. Only "S" if its file is incomplete
  *    A <tab> path, type, task, model, parent, finished, stopped, worktree branch, worktree removed    for each complete meta.json of the session
  *    F size:mtime:inode path                          for the session's files */
 export const LIST = SETUP + String.raw`
+tab=$(printf '\t')
 cd sessions || exit 3
-for f in *.json; do
+found= count=0
+for f in "$4.json" *.json; do
   pid=${$}{f%.json}
-  case $pid in *[!0-9]*) continue;; esac
+  case $pid in ""|*[!0-9]*) continue;; esac
   # The environment can hold secrets: it stays in this variable, and only the comparison's result is used.
-  # ps puts the arguments first, and those can mention any terminal.
-  args=$(ps -ww -o command= -p "$pid" 2>/dev/null)
-  env=$(ps eww -o command= -p "$pid" 2>/dev/null)
+  env=$(TZ=UTC ps eww -o lstart=,command= -p "$pid" 2>/dev/null)
+  case $env in *"HC_TERMINAL_ID=$2"*) ;; *) continue;; esac
+  # ps puts the arguments before it, and those can mention any terminal.
+  args=$(TZ=UTC ps -ww -o lstart=,command= -p "$pid" 2>/dev/null)
   printf '%s\n' "${$}{env#"$args"}" | tr ' ' '\n' | grep -q -x -F "HC_TERMINAL_ID=$2" || continue
-  awk '` + REGISTRY + String.raw`' "$f"
+  # When it started: 24 characters, such as "Thu Jan  1 10:00:00 2026".
+  born=$(printf %.24s "$args")
+  born=$(TZ=UTC date -j -f '%a %b %d %T %Y' "$born" +%s 2>/dev/null || TZ=UTC date -d "$born" +%s 2>/dev/null)
+  line=$(awk -v born="$born" '` + REGISTRY + String.raw`' "$f" 2>/dev/null)
+  [ -n "$line" ] || continue
+  found="$found$pid$tab$line
+" count=$((count + 1))
+  # What a program in this tab starts has the same variable, such as an editor with a Claude of its own. The one in
+  # front is this tab's.
+  [ "$pid" = "$4" ] && break
 done
+if [ $count -gt 1 ] && [ -n "$5" ]; then
+  { ps -ax -o pid=,ppid=; printf '\n%s' "$found"; } | awk -v own="$5" '` + DESCENDANTS + String.raw`'
+else
+  printf %s "$found" | cut -f 2-
+fi
 [ -n "$3" ] || exit 0
 cd ../projects || exit 3
 # GNU stat is only there for CI on Linux.

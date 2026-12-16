@@ -40,8 +40,8 @@ function newCollector(terminal) {
   if (!window()) return undefined;
   const system = systemOf(window(), settings());
   if (system === "wsl") return system;
-  if (!system) return new Collector({ reader: new MacReader({ exec, home: home() }) });
   const processes = () => processesOf(terminal, terminals());
+  if (!system) return new Collector({ reader: new MacReader({ exec, home: home(), pids: processes }) });
   return new Pace({ processes, collector: new Collector({ reader: new WindowsReader({ exec, script: `${appHome()}/mods/subagents/reader.ps1`, pids: processes }) }) });
 }
 /** The mod's folder, as Windows' Run box takes it. Without the person's name where that is possible, as screens are shared. */
@@ -80,14 +80,19 @@ export default class Subagents extends View {
   refresh(cx) {
     // Also while it's hidden, as another panel may have turned them off, and then no text may stay here.
     if (this.sessions.showMessages(isOn("messages"))) this.update(cx);
-    if (this.isHidden()) return this.watch.stop();
     const all = panes(), tab = findTab(this.tab, all);
+    this.sessions.prune(all); // Also what was typed there.
+    if (this.terminal && !this.sessions.all.has(this.terminal)) {
+      this.terminal = undefined;
+      this.session = this.sessions.get();
+      this.update(cx);
+    }
+    if (this.isHidden()) return this.watch.stop();
     this.readLimits(cx);
     // With the keyboard on this panel, it's still the last Claude shown.
     const pane = findClaude(tab, all, this.terminal), terminal = pane?.terminal;
     // Claude puts its task in the terminal's title, after a spinner.
     this.title = pane?.title.replace(/^[^\p{L}\p{N}]+/u, "") ?? "";
-    this.sessions.prune(all);
     if (terminal !== this.terminal || this.session.waiting) {
       this.terminal = terminal;
       this.session = this.sessions.get(terminal);
@@ -251,9 +256,9 @@ export default class Subagents extends View {
   }
 
   toggleMessages(cx) {
-    const { session } = this, all = !session.showsAll;
-    session.foldMessages();
-    session.showsAll = all;
+    const { session } = this;
+    if (session.showsAll) session.foldMessages();
+    else session.showsAll = true;
     this.update(cx);
   }
 

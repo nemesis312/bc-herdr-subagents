@@ -740,12 +740,15 @@ function Add-Branch([string]$path, [string]$full, [bool]$apart) {
 
 function Read-All {
   if (-not [IO.Directory]::Exists("$root\sessions")) { exit 3 }
-  $session = $null
+  $session = $null; $others = @()
   foreach ($found in Find-Sessions) {
     $out.Add($found.line)
+    if (-not $found.entry -or $found.entry -ceq 'cli') { $others += , $found.id }
     if ($found.entry -cne 'cli' -or $null -eq $found.start -or $found.id -cnotmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z') { continue }
     if (-not $session -or $found.start -lt $session.start) { $session = $found }
   }
+  # With several, nobody knows whose messages these are. The same rule as `unsure` in collect.js.
+  foreach ($id in $others) { if ($session -and $id -cne $session.id) { $Prompts = $false } }
   if (-not $session) { return }
   if (-not [IO.Directory]::Exists("$root\projects")) { exit 3 }
   $transcripts = @(Find-Transcripts $session.id)

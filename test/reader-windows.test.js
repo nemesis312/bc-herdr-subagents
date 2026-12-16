@@ -297,6 +297,8 @@ test("messages: what can't be understood fails alone", async () => {
   assert.deepEqual(messagesOf(state), ["unreadable", []]);
   state.said = () => typed("Hi");
   await state.collect(10000);
+  assert.ok(!state.runs.at(-1).args.includes("-Prompts"), "and then 30 s");
+  await state.collect(20000);
   assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
 });
 
@@ -309,6 +311,19 @@ test("messages: if the whole run fails, the next ones go without them for a minu
   assert.deepEqual([messagesOf(state), state.runs.filter(({ given }) => "-Prompts" in given).length], [["unreadable", []], 1]);
   state.answer = answer;
   await state.collect(60000);
+  assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
+});
+
+test("messages: not asked for while two Claudes may be the tab's, and at once when only one is", async () => {
+  let list = [...LIST, `S\t${OLD}\t2\tcli\tbusy`];
+  const state = showing(() => list);
+  state.collector.showMessages(true);
+  for (let i = 0; i < 3; i++) assert.equal((await state.collect(5000)).session.id, NEW, "the agents are as ever");
+  assert.deepEqual([messagesOf(state), state.runs.map(({ given }) => "-Prompts" in given), state.collector.left.messages], [["unsure", []], [true, false, false], false]);
+  list = LIST;
+  await state.collect(5000);
+  assert.deepEqual([messagesOf(state), state.collector.left.messages], [[null, []], true], "which starts another run");
+  await state.collect(1000);
   assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
 });
 
@@ -368,6 +383,20 @@ test("real: the messages of the main transcript, and only when asked", real, asy
   assert.equal(own(on.stdout), off.stdout, "the other lines are the same");
   const rows = on.stdout.split("\n").filter((line) => /^[PM]\t/.test(line));
   assert.deepEqual([rows[0], rows.length, /^M\t.*\t0$/.test(rows[1]), on.stderr], [`P\t2099-01-01T10:00:01.000Z\tmessage\t0\t0\tSay \u0001${SECRET}\u0001 ñ`, 2, true, ""]);
+});
+
+test("real: with two Claudes in a terminal and neither in front, no messages leave the script", real, async () => {
+  register(claude());
+  main(lines({ ...asked(1, SECRET), isSidechain: false, origin: { kind: "human" } }));
+  const text = async () => (await run(home, "-Terminal", pids("t1c").own, "-Prompts")).stdout;
+  assert.ok((await text()).includes(SECRET), "one");
+  for (const write of [() => register(print(), { sessionId: SIDE, startedAt: START + 1 }), () => register(print(), { sessionId: SIDE, entrypoint: undefined })]) {
+    write();
+    const two = await text();
+    assert.ok(!two.includes(SECRET) && !/^[PM]\t/m.test(two) && /^T\t/m.test(two), "the agents are read");
+  }
+  register(print(), { sessionId: SIDE, entrypoint: "sdk-cli" });
+  assert.ok((await text()).includes(SECRET), "claude -p");
 });
 
 test("the script can be read by PowerShell 5.1 and by anyone, and does nothing a virus would", () => {
