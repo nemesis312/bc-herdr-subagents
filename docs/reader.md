@@ -7,7 +7,7 @@ This page is the contract between a reader and the collector (`collect.js`). `te
 ## The object
 
 ```js
-reader.refresh(terminal, { session, known, timeLeft })
+reader.refresh(terminal, { session, known, timeLeft, owed })
   // -> { session, metas, transcripts, fresh, failed, incomplete, unfinished }
 reader.branches // { follow(live), of(id), forget(id) }
 ```
@@ -22,6 +22,7 @@ It gets:
 | `session` | The session ID of the last refresh, or `""` |
 | `known` | For each transcript already read, by path: `{ stamp, size, inode, recent }`. `recent` is true if it was read less than 10 s ago |
 | `timeLeft()` | Milliseconds until this refresh must be over. It is the `timeout` of each run |
+| `owed` | After an `unfinished` refresh, the paths of the transcripts that none has read since the first of them, or null. A reader must give each its turn. The macOS one reads everything each time, so it doesn't need it |
 
 It gives:
 
@@ -51,7 +52,7 @@ reader.problem // null, "forbidden", "marked" or "failed"
 - The reader remembers what each `meta.json` said, with its stamp, and the script prints an `A` line only for those that changed. One changed in the last 2 seconds is read again, as its time is in whole seconds.
 - `follow()` only notes who to ask about. The next run looks them up, if 30 s have passed. A transcript that is new to the script is looked up in the same run, so the first one already has the branches.
 - What the script needs to know goes in its command line, as Herdr's `exec` has no standard input and no file is written. Windows logs that line, so it has [only numbers, and few](#what-windows-logs).
-- If there isn't time for every transcript, it reads the smallest ones and prints `I`. The next run goes on, after the usual rest. Until each has been read once the panel says "Loading…", or keeps what it showed of this session before. Such a run isn't a failure if it read a file that was still owed. Each file counts once until all are read, so a run that only reads a growing file again does count as a failure.
+- If there isn't time for every transcript, it reads the smallest ones and prints `I`. The largest one still owed goes first in the next run, so it gets its turn also while smaller ones keep changing. The next run goes on, after the usual rest. Until each has been read once the panel says "Loading…", or keeps what it showed of this session before. Such a run isn't a failure if it read a file that was still owed. Each file counts once until all are read, so a run that only reads a growing file again does count as a failure.
 - A branch that was looked up in a run of its own is shown when that ends, within half a second and with no other run. The panel asks the collector for it (`withBranches()`).
 
 `problem` says why the last run couldn't read anything:
@@ -81,6 +82,7 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 | `-Again` | The marks of older files that weren't read |
 | `-Same` | The stamps of newer files that were |
 | `-Wait` | The mark and size of transcripts over 20 MB read less than 10 s ago |
+| `-First` | The mark of the transcript to read before the rest |
 | `-Ask` | The marks of the transcripts whose branch is due |
 | `-Branch` | For a run that only looks up one branch, the mark of its transcript |
 

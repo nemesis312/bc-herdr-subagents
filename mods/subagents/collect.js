@@ -142,7 +142,7 @@ export class Collector {
     const known = new Map([...this.files].map(([path, { stamp, size, inode, at: before }]) => [path, { stamp, size, inode, recent: Math.abs(at - before) < BIG_MS }]));
     const timeLeft = () => Math.min(EXEC_MS, Math.max(1, this.run.started + EXEC_MS - this.now())); // The clock may have gone back.
     this.left = { failed: true, more: false, big: null };
-    const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft });
+    const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft, owed: this.owed });
     const { session, metas, transcripts, fresh, failed, incomplete, unfinished } = seen;
     if (session === undefined) this.left.failed = false;
     if (!session) return { state: session === null ? "unreadable" : "none" };
@@ -157,10 +157,11 @@ export class Collector {
     const tried = new Set(staleFiles(seen, known).map((file) => file.path));
     const missing = [...transcripts.values()].some(({ path }) => !fresh.has(path) && !this.files.has(path));
     // Whether a run without time for everything got somewhere. Each file counts once until all are read, so this can't go
-    // on forever with one that always changes.
+    // on forever with one that always changes. Then a new round starts.
     const owed = [...tried].filter((path) => !this.owed || this.owed.has(path) || !this.files.has(path));
     const more = Boolean(unfinished) && owed.some((path) => fresh.has(path));
-    this.owed = unfinished ? new Set(owed.filter((path) => !fresh.has(path))) : null;
+    const rest = owed.filter((path) => !fresh.has(path));
+    this.owed = unfinished && rest.length ? new Set(rest) : null;
     const files = new Map();
     for (const { path, stamp, size, inode } of transcripts.values()) {
       const data = fresh.get(path);

@@ -64,7 +64,7 @@ class Pc {
   register() { this.touch("sessions", "12.json"); }
 
   async exec(_command, args, { timeout }) {
-    const why = args.at(-1) === WHY, answer = this.fails?.(args) ?? { code: 0, stdout: this.print(), stderr: "" };
+    const why = args.at(-1) === WHY, answer = this.fails?.(args) ?? { code: 0, stdout: this.print(args), stderr: "" };
     // Before its first run, the reader asks whether scripts are allowed. Nearly always they are.
     if (why && !answer.stdout.startsWith("forbidden")) { this.checks++; return { code: 0, stdout: "failed\r\n", stderr: "" }; }
     const run = { at: this.now, branches: args.includes("-Ask"), why };
@@ -79,10 +79,12 @@ class Pc {
   /** What the script would say now. The version of a file is also its tokens, so a result says which one it has. */
   print() {
     const rows = [`S\t${this.session}\t${START}\tcli\t${this.status}`];
+    let mark = 0;
     for (const [path, { size, version, at }] of this.files) {
+      mark++;
       if (!path.includes(this.session) && !this.metas.has(path.replace(/\.jsonl$/, ".meta.json").replace(/[0-9a-f-]{36}/, this.session))) continue;
       const time = new Date(at).toISOString();
-      rows.push(`F ${size}:${version}:1 ${path}`, `T\t${path}\t${time}\t${time}\t0\t\t\tclaude-a\thigh\t5\t0`, `U\t${path}\tclaude-a\t${version}\t0\t0\t0`, `B\t${path}\t0\tmain`);
+      rows.push(`F ${size}:${version}:${mark} ${path}`, `T\t${path}\t${time}\t${time}\t0\t\t\tclaude-a\thigh\t5\t0`, `U\t${path}\tclaude-a\t${version}\t0\t0\t0`, `B\t${path}\t0\tmain`);
     }
     for (const [path, fields] of this.metas) if (path.includes(this.session)) rows.push(`F 9:9:9 ${path}`, ...(fields ? [`A\t${path}\t${fields}`] : []));
     return rows.map((row) => `${row}\n`).join("");
@@ -417,6 +419,54 @@ test("when too much changed for one run, what was there stays, and the rest foll
   addAgents(pc, 9); // Two of them new.
   await pc.pass(40 * SECOND);
   assert.deepEqual([states(pc), pc.last.agents.length], [["ok"], 9], "new ones don't take away the rest");
+});
+
+/** Chooses what to read as reader.ps1 does, on a PC that reads `speed` bytes per second. The numbers are the script's. */
+function byTheScript(pc, speed) {
+  const print = pc.print, read = new Map(), START_MS = 300;
+  let took = START_MS;
+  pc.took = () => took;
+  pc.print = (args) => {
+    if (!pc.checks) return "";
+    const given = (name) => args[args.indexOf(name) + 1], list = (name) => (args.includes(name) ? given(name).split(",") : []);
+    const text = print.call(pc), waiting = new Map(list("-Wait").map((each) => each.split(":"))), [first] = list("-First");
+    const due = [...text.matchAll(/^F ((\d+):\d+:(\d+)) (.+\.jsonl)$/gm)].map(([, stamp, size, mark, path]) => ({ stamp, size: Number(size), mark, path }))
+      .filter(({ stamp, size, mark, path }) => read.get(path) !== stamp && !(size > 20e6 && size >= Number(waiting.get(mark) ?? Infinity)))
+      .sort((a, b) => (b.mark === first) - (a.mark === first) || a.size - b.size);
+    const now = new Set();
+    let bytes = 0;
+    const elapsed = () => START_MS + bytes / speed * 1000;
+    for (const { stamp, size, path } of due) {
+      const perByte = bytes > 5 * 2 ** 20 ? 1.5 * 1000 / speed : 0.00005;
+      if (bytes && elapsed() + size * perByte > Number(given("-Budget"))) break;
+      now.add(path);
+      read.set(path, stamp);
+      bytes += size;
+    }
+    took = elapsed();
+    return text.split("\n").filter((line) => !/^[TUB]\t/.test(line) || now.has(line.split("\t")[1])).join("\n") + (now.size < due.length ? "I\n" : "");
+  };
+}
+
+test("a transcript of 200 MB gets its turn while two agents keep writing", async () => {
+  for (const speed of [100e6, 30e6]) {
+    const pc = new Pc(), agents = ["a1", "a2"].map((id) => `${AGENT(NEW, id)}.jsonl`);
+    let size = 200e6;
+    pc.save(MAIN, size);
+    addAgents(pc, 2);
+    byTheScript(pc, speed);
+    const write = (now) => { if (now % SECOND === 0) { for (const path of agents) pc.save(path, 50e3); pc.save(MAIN, size += 1000); } };
+    await pc.pass(40 * SECOND, write);
+    assert.deepEqual([states(pc), pc.last.agents?.length], [["loading", "ok"], 2], `${speed / 1e6} MB per second`);
+    for (let minute = 0; minute < 5; minute++) {
+      const before = [pc.version, ...pc.last.agents.map(({ models }) => models["claude-a"].output)];
+      await pc.pass(MINUTE, write);
+      const after = [pc.version, ...pc.last.agents.map(({ models }) => models["claude-a"].output)];
+      assert.ok(after.every((version, i) => version > before[i]), `none is left behind: ${before} and then ${after}`);
+    }
+    assert.deepEqual(states(pc), ["loading", "ok"]);
+    for (const [i, run] of pc.runs.entries()) if (i) assert.ok(run.at - pc.runs[i - 1].ended >= SECOND, "it still rests");
+  }
 });
 
 test("a load with another error isn't only loading", async () => {

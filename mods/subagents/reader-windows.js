@@ -156,7 +156,7 @@ export class WindowsReader {
     } catch { return "failed"; }
   }
 
-  async refresh(terminal, { known, timeLeft }, second = false) {
+  async refresh(terminal, { known, timeLeft, owed }, second = false) {
     const processes = this.processes(terminal);
     if (!processes) return { session: undefined };
     this.terminal = terminal;
@@ -170,6 +170,9 @@ export class WindowsReader {
     }
     const timeout = timeLeft(), started = this.now();
     const args = [...processes, "-Budget", `${Math.max(1, Math.round(timeout - SAVE_MS))}`];
+    // The small ones go first, so while some keep changing, a big one would never get its turn.
+    const [first] = [...(owed ?? [])].map((path) => this.last.listed.get(path)).filter(Boolean).sort((a, b) => b.size - a.size);
+    if (first) args.push("-First", first.inode);
     const used = [this.powershell, ...OPTIONS, ...ALLOW, "-File", ".\\reader.ps1", ...args].reduce((sum, arg) => sum + arg.length + 3, 100);
     const read = new Map([...known, ...this.metas].map(([path, { stamp }]) => [path, stamp]));
     const idOf = (path) => /\/agent-([0-9a-f]+)\./.exec(path)?.[1], finished = new Set([...this.metas].filter(([, { fields }]) => fields.finished).map(([path]) => idOf(path)));

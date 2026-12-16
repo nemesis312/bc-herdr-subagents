@@ -410,6 +410,20 @@ test("real: a run stops before its time is over, and keeps what it read", real, 
   assert.deepEqual(calls.slice(2), ["list", [`./${PROJECT}/${NEW}.jsonl`]]);
 });
 
+test("real: what a run had no time for goes first in the next one, though a smaller file changed", real, async () => {
+  register(claude());
+  main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1))));
+  meta("a1");
+  const write = (output) => transcript("a1", lines(said("msg_3", 1, usage(output))));
+  write(2);
+  const c = collector({ exec: (command, args, options) => exec(command, args.map((arg, i) => (args[i - 1] === "-Budget" ? "1" : arg)), options) });
+  assert.deepEqual(await c.collect("t1c"), { state: "loading" });
+  write(30);
+  const { state, main: { models }, agents: [agent] } = await c.collect("t1c");
+  assert.deepEqual([state, models["claude-a"].output, agent.models["claude-a"].output], ["ok", 2, 2], "the agent's change waits");
+  assert.equal((await c.collect("t1c")).agents[0].models["claude-a"].output, 30);
+});
+
 // --- Branches, in the run that reads everything else.
 
 const repo = (path, branch) => { mkdirSync(join(home, path, ".git"), { recursive: true }); writeFileSync(join(home, path, ".git/HEAD"), `ref: refs/heads/${branch}\n`); return join(home, path); };
@@ -547,8 +561,8 @@ test("real: a folder behind a link is looked up apart, and one behind a junction
   assert.equal((await c.collect("t1c")).agents[0].branch, "main");
 });
 
-// It gives this PC a new drive for a moment, so only in CI.
-test("real: a drive that is a shared folder is looked up apart", { skip: real.skip || (!process.env.CI && "only in CI") }, async () => {
+// It gives this PC a new drive for a moment, so only on GitHub.
+test("real: a drive that is a shared folder is looked up apart", { skip: real.skip || (process.env.GITHUB_ACTIONS !== "true" && "only on GitHub") }, async () => {
   const one = repo("one", "main"), share = `\\\\localhost\\${one[0]}$`;
   execFileSync("net", ["use", "Q:", share], { stdio: "ignore" });
   try {

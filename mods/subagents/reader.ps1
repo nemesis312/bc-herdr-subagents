@@ -19,6 +19,7 @@ param(
   [string]$Again,    # but not the ones with these marks.
   [string]$Same,     # It has also read these later ones, by their whole stamp.
   [string]$Wait,     # <mark>:<size> of big transcripts it read a moment ago: they can wait if they only grew.
+  [string]$First,    # The mark of a transcript to read before the rest, as the last run had no time for it.
   [string]$Ask,      # The marks of transcripts whose branch is due.
   [string]$Branch,   # Only looks up the branch of the transcript with this mark, also in a folder that may not answer.
   [string]$UserHome  # Only for tests: the folder that has .claude. Otherwise it's this user's.
@@ -577,11 +578,12 @@ function Read-All {
     return
   }
 
-  # The small ones first. If not all fit in the time of this run, what was read is kept, and the next one goes on.
+  # The small ones first, after the one that was asked for. If not all fit in the time of this run, what was read is kept, and the next one goes on.
   $stale = @(foreach ($file in $transcripts) { if ($file.stale) { $file } })
   $sizes = [long[]]@(foreach ($file in $stale) { $file.size })
   $order = [int[]]@(for ($i = 0; $i -lt $stale.Length; $i++) { $i })
   [Array]::Sort($sizes, $order)
+  if ($First) { $order = [int[]]@(foreach ($i in $order) { if ($stale[$i].mark -ceq $First) { $i } }; foreach ($i in $order) { if ($stale[$i].mark -cne $First) { $i } }) }
   $read = 0; $began = $clock.ElapsedMilliseconds
   foreach ($i in $order) {
     $file = $stale[$i]
