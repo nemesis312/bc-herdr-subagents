@@ -30,6 +30,7 @@ Claude Code inside WSL, which gets its own small release once it can be tested. 
 | `pidDomain` holds the computer's name | It is `win32:` and the name. The mod doesn't need it, so it never reads it |
 | Reading whole transcripts is fast enough | Measured on the PC with made-up data, counting PowerShell's start and 300 agents: 20 MB took 421 to 489 ms and 75 MB took 728 ms. PowerShell's start is about 155 ms of that, and the agents' small files about 85 |
 | The finished reader's refreshes are as fast as what was measured | On GitHub's 4 processors, with 300 agents, start included: 0.9 s when a 20 MB transcript changed, 1.3 s for 75 MB and 0.6 s when nothing did. On the same kind of machine the first measurement took 1.1 and 1.6 s, about twice as long as on the PC. The first load, which also reads the agents' transcripts, takes 1.3 and 1.6 s |
+| Herdr has all that task 4 needs | Read in its source: the two process numbers in `terminals()`, and a `watchFolder()` that can be cancelled. It rejects for a folder that isn't there |
 | Calling a PowerShell function is slow | Some tenths of a millisecond each on GitHub's machine. Doing the work inside the loops made the refreshes up to 4 times as fast |
 
 Not known yet: the reader's own speed on the PC, and on slower ones (this one has 32 processors). On one like GitHub's, a refresh passes 0.5 s. Also several Claude tabs at once, `finished` and worktrees on Windows, and how antivirus programs react to the reader. And what `procStart` looks like on Windows: Claude Code's program doesn't show it, so the reader compares `startedAt` with the time the process started.
@@ -49,7 +50,7 @@ panel ─► reader ──┤                                        ├─► t
 3. **Windows uses one read-only PowerShell 5.1 script, a file in the mod's folder.** Anyone can open and read it. It isn't encoded, downloads nothing and compiles nothing, because antivirus programs distrust that.
 4. **The session comes from `foreground.pid`.** If that isn't a Claude session, for example with a shell inside another, the reader goes up from each Claude process to the tab's own process. It compares start times, so a reused process number can't show the wrong session: the process must have started before the session file says the session did, and every parent before its child. It never reads another process's environment or memory.
 5. **It opens files without locking them,** so Claude Code can go on writing, renaming and deleting them.
-6. **One PowerShell run per refresh, and only when something changed.** Herdr watches Claude Code's `sessions` and `projects` folders while the panel is visible, with a slow check in case a change is missed. Times and the "quiet" status move on without running anything.
+6. **One PowerShell run per refresh, and only when something changed.** Herdr watches Claude Code's `sessions` and `projects` folders while the panel is visible, with a slow check in case a change is missed. Times and the "quiet" status move on without running anything. After each run it rests twice what the run took, so a slow PC shows changes later instead of working all the time. [The numbers](reader.md#when-it-runs-on-windows).
 7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. An agent seen for the first time is looked up in that same run. Folders on the network, behind a symbolic link or kept only in the cloud are asked separately, so one that doesn't answer can't hold up the rest. A `.git` file can't send the reader to another computer.
 8. **v2's privacy rules hold.** Prompts, answers, commands and working folders stay inside the script, and error messages carry no paths.
 9. **The script is allowed for its own run only,** with PowerShell's `RemoteSigned` setting. Nothing on the PC changes. If a company's policy still forbids it, the panel says so and doesn't look for a way around.
@@ -92,11 +93,15 @@ Points are in brackets. Total: 28.
 
 ### 4. Find the session and refresh [5]
 
-- [ ] The right session with one Claude tab, two, none, after `/clear`, and with Claude started inside a second shell.
-- [ ] A process number reused by another program doesn't show an old session.
-- [ ] With Claude idle, PowerShell doesn't run more than once a minute. A change shows within 3 s, or 10 s in a transcript over 20 MB, and the last change is never left out.
-- [ ] Times and "quiet" move on with nothing running and Plan limits off.
-- [ ] Watching stops when the panel is hidden or closed, and copes with Claude Code's folders not existing yet.
+- [x] The right session with one Claude tab, two, none, after `/clear`, and with Claude started inside a second shell.
+- [x] A process number reused by another program doesn't show an old session.
+- [x] With Claude idle, PowerShell doesn't run more than once a minute. A change shows within 3 s, or 10 s in a transcript over 20 MB, and the last change is never left out.
+- [x] Times and "quiet" move on with nothing running and Plan limits off.
+- [x] Watching stops when the panel is hidden or closed, and copes with Claude Code's folders not existing yet.
+
+Checked by tests, with the real reader, processes and files on GitHub's Windows, and a made-up clock and watcher for the times. Two notes on the numbers: in a transcript over 20 MB, the 10 s are between reads, so a change can take that and the run itself, some 10.5 s. And showing the panel reads once, also with Claude idle, as nothing is watched while it's hidden.
+
+Only the PC can confirm that Herdr itself gives the process numbers and reports the changes as its source says, how long a change takes with a real session, and what an idle Claude writes in `sessions`. That is part of task 7.
 
 ### 5. The panel on Windows [4]
 
@@ -116,6 +121,7 @@ Points are in brackets. Total: 28.
 - [ ] Agents, model, effort, context and branch match Claude Code's own output, with an agent in a worktree and one that finished.
 - [ ] Two Claude tabs, the light and the dark theme, and Copy.
 - [ ] No console windows flash, and Windows Security doesn't complain.
+- [ ] A change shows within 3 s in a real session, and with Claude idle PowerShell runs at most once a minute.
 - [ ] Left open for 30 minutes with no errors in `herdr-app status`.
 - [ ] On the Mac, a quick look shows that nothing changed.
 

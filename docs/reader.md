@@ -65,6 +65,34 @@ Error messages are translated, so it doesn't look at them. After a run that fail
 
 `staleFiles()` as a rule: read a transcript if it isn't in `known`, or if its stamp changed. But wait if it's over 20,000,000 bytes, `recent`, has the same identity, isn't smaller than before and its agent hasn't finished.
 
+## When it runs on Windows
+
+On macOS the panel refreshes every 2 seconds. On Windows `watch.js` decides, because each refresh starts PowerShell. `Watch` follows Claude Code's `sessions` and `projects` folders with Herdr's `watchFolder()` while the panel can be seen. `Pace` wraps the collector of one terminal and says when it's time. The panel asks twice a second, and nothing runs unless one of these is true:
+
+| It runs when | |
+|---|---|
+| The panel is shown, or a folder that couldn't be watched now can | Something may have changed meanwhile |
+| A file of this session changed in `projects` | Found by the session's ID, or by an agent's, as a running agent's transcript stays in the old session after `/clear` |
+| A file changed in `sessions` | Only the one of this terminal, or one that may be: a Claude behind a second shell has a number that only a run can place. Never that of another Herdr terminal |
+| The terminal's processes changed | |
+| A branch is due | Every 30 s while Claude is busy or an agent shows as working |
+| 60 s passed since the last run started | In case a change was missed. The folders are then watched anew too, as a watch can die without a word |
+| The last run failed | Twice more. After that, only for the reasons above, and if `problem` says why, only once a minute or when the panel is shown |
+
+Whatever the reason, it first rests twice what the last run took, and at least 1 s. The reader therefore takes at most a third of the time, on any PC:
+
+| A run takes | A change shows within | Typically |
+|---|---|---|
+| 0.4 s, the estimate for the PC that was measured | 1.8 s | 1.1 s |
+| 0.9 s, GitHub's | 3.8 s | 2.4 s |
+| 3 s | 12 s | 7.5 s |
+
+These come from the made-up PC of `watch.test.js`, with Claude writing 10 times a second. A run that hangs is stopped after 9.5 s, and then rests 19.
+
+A transcript over 20 MB is read every 10 s. A change in it starts a run only once those have passed, so it shows up to 10 s later plus the run. The collector says in `left` what its last run couldn't read: whether something failed, and when a big transcript's time comes. That is how its last change is never left out.
+
+Times, and an agent that becomes quiet, only need the panel to draw again, which it does every 2 s.
+
 ## The lines
 
 UTF-8 without a byte order mark. Every line ends with a line feed alone (`\n`): a carriage return would become part of the last field. Fields are separated by one tab, and an empty field means not known. The type of line comes first. Lines of types not listed here are ignored. Numbers have digits only, with no sign, separators or exponent.
