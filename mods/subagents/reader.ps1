@@ -4,6 +4,7 @@
 #
 # For PowerShell 5.1. This file has only ASCII characters, as that version reads any other as the PC's own alphabet. It
 # uses .NET directly instead of PowerShell's commands: loading those takes time, and fails if PowerShell 7 started this.
+# Calling a function takes a tenth of a millisecond or more, so what is done for every agent or line is in the loop itself.
 param(
   [string]$UserHome, # The folder that has .claude.
   [int]$Foreground,  # The terminal's foreground process, or 0.
@@ -46,7 +47,7 @@ function ConvertFrom-Object([string]$text) {
 }
 
 # Text as the lines have it: with JSON's escapes, but a quote is U+0001 and a backslash U+0002.
-$special = [regex]'[\x00-\x1F"\\]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
+$special = [regex]'[\x00-\x1F"\\]'
 $escape = {
   param($match)
   switch -CaseSensitive ($match.Value) {
@@ -66,7 +67,6 @@ function Format-Text($value) {
 function Format-Plain($value) {
   if ($value -isnot [string] -or $value.Length -gt 10000 -or $special.IsMatch($value)) { '' } else { $value }
 }
-function Format-Flag($value) { if ($value -is [bool]) { if ($value) { 'true' } else { 'false' } } else { '' } }
 # A whole number, or nothing.
 function Get-Count($value) {
   if (($value -is [int] -or $value -is [long]) -and $value -ge 0) { [long]$value }
@@ -155,85 +155,99 @@ function Read-Known {
   }
 }
 
-# Adds the F line of a file. Nothing if it isn't there.
-# Each file is asked for itself, as Windows can be late to update what a folder's list says about one being written.
-function Add-File([string]$path, [string]$full) {
-  $info = [IO.FileInfo]::new($full)
-  if (-not $info.Exists) { return }
-  try {
-    $size = $info.Length
-    if ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) { # A link says its own size, which is 0.
-      $stream = Open-Shared $full
-      try { $size = $stream.Length } finally { $stream.Dispose() }
-    }
-  } catch { return }
-  $ticks = [Math]::Max($info.LastWriteTimeUtc.Ticks, $epoch) - $epoch
-  $seconds = ($ticks - $ticks % 10000000) / 10000000
-  # The identity is the end of the creation time. PowerShell 5.1 can't ask for the file's own number.
-  $stamp = "${size}:${seconds}:$($info.CreationTimeUtc.Ticks % 10000000000)"
-  $out.Add("F $stamp $path")
-  @{ path = $path; full = $full; size = $size; seconds = $seconds; stamp = $stamp }
-}
-# Adds the A line of a meta.json if it changed, and gives whether the agent finished.
-function Add-Meta($file) {
-  $before = $knownMetas[$file.path]
-  if ($before -and $before[0] -ceq $file.stamp) { return $before[1] }
-  try { $text = Read-Text $file.full } catch { return $false }
-  $row = ConvertFrom-Object $text
-  if (-not $row) { return $false }
-  $out.Add((@('A', $file.path, (Format-Text $row['agentType']), (Format-Text $row['description']), (Format-Text $row['model']), (Format-Plain $row['parentAgentId']),
-    (Format-Flag $row['finished']), (Format-Flag $row['stoppedByUser']), (Format-Text $row['worktreeBranch'])) -join "`t"))
-  $row['finished'] -eq $true
-}
-
 # Adds the files of a session, and gives its transcripts with the newest copy of each, the main one first.
 function Find-Transcripts([string]$session) {
-  $newest = [Collections.Generic.Dictionary[string, object]]::new(); $metas = @{}
-  $newest['main'] = $null # Keeps its place, the first.
-  $keep = {
-    param($id, $file)
-    if ($file -and -not ($newest[$id] -and $newest[$id].seconds -gt $file.seconds)) { $newest[$id] = $file }
-  }
+  $newest = [Collections.Generic.Dictionary[string, object]]::new()
+  $metas = [Collections.Generic.Dictionary[string, object]]::new()
+  $newest[''] = $null # The main one, which has no ID. This keeps its place, the first.
+  $hex = [regex]'^[0-9a-f]+\z'
+  $epoch = $epoch; $out = $out; $special = $special; $json = $json # Variables of the function itself are much faster.
+  $knownTranscripts = $knownTranscripts; $knownMetas = $knownMetas
   foreach ($folder in [IO.Directory]::GetDirectories("$root\projects")) {
     $project = './' + [IO.Path]::GetFileName($folder)
-    & $keep 'main' (Add-File "$project/$session.jsonl" "$folder\$session.jsonl")
+    # What to look at: the name in the lines, the file, and the agent's ID.
+    $files = [Collections.Generic.List[object]]::new()
+    $info = [IO.FileInfo]::new("$folder\$session.jsonl")
+    if ($info.Exists) { $files.Add(@("$project/$session.jsonl", $info, '', $false)) }
     $agents = "$folder\$session\subagents"
-    if (-not [IO.Directory]::Exists($agents)) { continue }
-    $paths = [IO.Directory]::GetFiles($agents, 'agent-*')
-    [Array]::Sort($paths, [StringComparer]::Ordinal) # Not every disk gives them in order.
-    $names = [Collections.Generic.HashSet[string]]::new()
-    foreach ($full in $paths) { $null = $names.Add([IO.Path]::GetFileName($full)) }
-    $others = $null
-    foreach ($name in $names) {
-      $isMeta = $name.EndsWith('.meta.json', $ordinal)
-      if (-not $isMeta -and -not $name.EndsWith('.jsonl', $ordinal)) { continue }
-      $file = Add-File "$project/$session/subagents/$name" "$agents\$name"
-      if (-not $file) { continue }
-      $id = if ($name -cmatch '^agent-([0-9a-f]+)\.') { $Matches[1] }
-      if (-not $isMeta) { if ($id) { & $keep $id $file }; continue }
-      $finished = Add-Meta $file
-      if ($id -and -not ($metas[$id] -and $metas[$id].seconds -gt $file.seconds)) { $file.finished = $finished; $metas[$id] = $file }
-      $name = $name.Substring(0, $name.Length - 10) + '.jsonl'
-      if ($names.Contains($name)) { continue }
-      # After /clear, the transcript of a running subagent stays in the former session's folder.
-      if ($null -eq $others) { $others = [IO.Directory]::GetDirectories($folder) }
-      foreach ($other in $others) {
-        $moved = Add-File "$project/$([IO.Path]::GetFileName($other))/subagents/$name" "$other\subagents\$name"
-        if ($id) { & $keep $id $moved }
+    if ([IO.Directory]::Exists($agents)) {
+      $list = ([IO.DirectoryInfo]::new($agents)).GetFiles('agent-*')
+      $names = [string[]]@(foreach ($info in $list) { $info.Name })
+      [Array]::Sort($names, $list, [StringComparer]::Ordinal) # Not every disk gives them in order.
+      $all = [Collections.Generic.HashSet[string]]::new($names)
+      $others = $null
+      foreach ($info in $list) {
+        $name = $info.Name
+        $isMeta = $name.EndsWith('.meta.json', $ordinal)
+        if ($isMeta) { $id = $name.Substring(6, $name.Length - 16) }
+        elseif ($name.EndsWith('.jsonl', $ordinal)) { $id = $name.Substring(6, $name.Length - 12) }
+        else { continue }
+        if (-not $id) { continue }
+        $files.Add(@("$project/$session/subagents/$name", $info, $id, $isMeta))
+        if (-not $isMeta -or $all.Contains("agent-$id.jsonl")) { continue }
+        # After /clear, the transcript of a running subagent stays in the former session's folder.
+        if ($null -eq $others) { $others = [IO.Directory]::GetDirectories($folder) }
+        foreach ($other in $others) {
+          $info = [IO.FileInfo]::new("$other\subagents\agent-$id.jsonl")
+          if ($info.Exists) { $files.Add(@("$project/$([IO.Path]::GetFileName($other))/subagents/agent-$id.jsonl", $info, $id, $false)) }
+        }
       }
+    }
+    foreach ($item in $files) {
+      $path, $info, $id, $isMeta = $item
+      # Each file is asked for itself, as Windows can be late to update what a folder's list says about one being written.
+      try {
+        $info.Refresh(); $size = $info.Length
+        if ($info.Attributes -band 1024) { # A link says its own size, which is 0.
+          $stream = Open-Shared $info.FullName
+          try { $size = $stream.Length } finally { $stream.Dispose() }
+        }
+      } catch { continue }
+      $ticks = $info.LastWriteTimeUtc.Ticks; $ticks -= $ticks % 10000000
+      # The identity is the end of the creation time. PowerShell 5.1 can't ask for the file's own number.
+      $stamp = "${size}:$(($ticks - $epoch) / 10000000):$($info.CreationTimeUtc.Ticks % 10000000000)"
+      $out.Add("F $stamp $path")
+      if (-not $isMeta) {
+        if ($id -and -not $hex.IsMatch($id)) { continue }
+        $before = $newest[$id]
+        if (-not $before -or $before.ticks -le $ticks) { $newest[$id] = @{ path = $path; full = $info.FullName; size = $size; ticks = $ticks; stamp = $stamp; finished = $false } }
+        continue
+      }
+      $before = $knownMetas[$path]
+      if ($before -and $before[0] -ceq $stamp) { $finished = $before[1] } else {
+        $finished = $false
+        try { $row = $json.DeserializeObject((Read-Text $info.FullName)) } catch { $row = $null }
+        if ($row -is [Collections.IDictionary]) {
+          $finished = $row['finished'] -eq $true
+          $texts = foreach ($key in 'agentType', 'description', 'model', 'parentAgentId', 'worktreeBranch') { $text = $row[$key]; if ($text -is [string]) { $text } else { '' } }
+          $whole = $texts -join ''
+          if ($whole.Length -gt 10000 -or $special.IsMatch($whole)) {
+            $parent = Format-Plain $texts[3]
+            $texts = @(foreach ($text in $texts) { Format-Text $text })
+            $texts[3] = $parent
+          }
+          $flags = foreach ($key in 'finished', 'stoppedByUser') { $flag = $row[$key]; if ($flag -is [bool]) { if ($flag) { 'true' } else { 'false' } } else { '' } }
+          $out.Add("A`t$path`t$($texts[0])`t$($texts[1])`t$($texts[2])`t$($texts[3])`t$($flags[0])`t$($flags[1])`t$($texts[4])")
+        }
+      }
+      $before = $metas[$id]
+      if (-not $before -or $before[0] -le $ticks) { $metas[$id] = $ticks, $finished }
     }
   }
   foreach ($id in $newest.Keys) {
-    if ($file = $newest[$id]) { $file.finished = [bool]($metas[$id] -and $metas[$id].finished); $file }
+    $file = $newest[$id]
+    if (-not $file) { continue }
+    $meta = $metas[$id]
+    if ($meta) { $file.finished = $meta[1] }
+    # The same rule as staleFiles() in collect.js.
+    $before = $knownTranscripts[$file.path]
+    $file.stale = -not $before -or $before[0] -cne $file.stamp
+    if ($before -and $file.stale -and $before[1] -and $file.size -gt 20000000 -and -not $file.finished) {
+      $size, $null, $identity = $before[0].Split(':')
+      if ($file.size -ge [long]$size -and $file.stamp.EndsWith(":$identity", $ordinal)) { $file.stale = $false }
+    }
+    $file
   }
-}
-# The same rule as staleFiles() in collect.js.
-function Test-Stale($file) {
-  $before = $knownTranscripts[$file.path]
-  if (-not $before) { return $true }
-  if ($before[0] -ceq $file.stamp) { return $false }
-  $size, $null, $identity = $before[0].Split(':')
-  -not ($file.size -gt 20000000 -and $before[1] -and $file.stamp.EndsWith(":$identity", $ordinal) -and $file.size -ge [long]$size -and -not $file.finished)
 }
 
 # --- A transcript
@@ -242,103 +256,120 @@ $reply = '"type":"assistant"'; $compaction = '"subtype":"compact_boundary"'
 # Space outside strings, which Claude Code doesn't write today.
 $spaced = [regex]'^(?>(?>[^"\s]+|"(?>[^"\\]+|\\.)*")*)\s'
 
-# Keeps what the panel shows from one line, in $seen.
-function Read-Line([string]$line, [bool]$last) {
-  if (-not $line.StartsWith('{', $ordinal)) { return }
-  $row = ConvertFrom-Object $utf8.GetString($latin.GetBytes($line))
-  if (-not $row) { return } # Claude Code is still writing this line.
-  $seen.lines = $true
-  # A new format shows at the end, and looking in every line would take long.
-  if ($last -and $line.Length -lt 100000 -and $spaced.IsMatch($line)) { $seen.loose = $true }
-  $type = $row['type']
-  if ($type -is [string] -and $type) { $seen.typed = $true }
-  $time = $row['timestamp']
-  if ($time -is [string] -and $time -cmatch '^[0-9][0-9:.TZ-]+\z') {
-    if (-not $seen.first -or [string]::CompareOrdinal($time, $seen.first) -lt 0) { $seen.first = $time }
-    if ([string]::CompareOrdinal($time, $seen.last) -gt 0) { $seen.last = $time }
-  }
-  $message = $row['message']; $use = $tool = $output = $null; $results = $false
-  if ($message -is [Collections.IDictionary]) {
-    $use = $message['usage']
-    if ($use -is [Collections.IDictionary]) { $output = Get-Count $use['output_tokens'] }
-    foreach ($block in $message['content']) {
-      if ($block -isnot [Collections.IDictionary]) { continue }
-      if ($block['type'] -ceq 'tool_use') { $tool = $block } elseif ($block['type'] -ceq 'tool_result') { $results = $true }
-    }
-  } else { $message = @{} }
-  if ($type -ceq 'user' -or $type -ceq 'assistant') { $seen.talk = $true }
-  if (($type -ceq 'user' -and $results) -or ($message['role'] -ceq 'assistant' -and $null -ne $output)) { $seen.answered = $true }
-  if ($type -ceq 'system' -and $row['subtype'] -ceq 'compact_boundary') { $seen.compacted = 1; $seen.context = '' }
-  if ($type -cne 'assistant') { return }
-  $seen.assistant = $true
-  $id = Format-Plain $message['id']; $model = $message['model']
-  # A message has one line per block, so only another message without a tool call means the tool is over.
-  if ($tool -and $tool['name'] -cmatch '^[A-Za-z0-9_.:-]+\z') {
-    $seen.tool = $tool['name']; $seen.toolId = $id; $seen.file = ''
-    if ($seen.tool -cmatch '^(Read|Edit|Write|NotebookEdit)\z' -and $tool['input'] -is [Collections.IDictionary]) {
-      $path = $tool['input']['file_path']
-      if ($path -isnot [string]) { $path = $tool['input']['notebook_path'] }
-      if ($path -is [string]) { $seen.file = Format-Text $path.Substring($path.LastIndexOfAny([char[]]'\/') + 1) }
-    }
-  } elseif ($id -cne $seen.toolId) { $seen.tool = $seen.file = '' }
-  if ($model -ceq '<synthetic>') { return }
-  if (-not $id -or $model -isnot [string] -or $model -cnotmatch '^[A-Za-z0-9][^\s"\\\x00-\x1F]*\z' -or $null -eq $output) { $seen.bad = $true; return }
-  # Output, input, cache read and cache creation. The last line of a message has its final count.
-  $counts = [long[]]@($output, (Get-Count $use['input_tokens']), (Get-Count $use['cache_read_input_tokens']), (Get-Count $use['cache_creation_input_tokens']))
-  $messages[$id] = @($model, $counts)
-  $seen.model = $model; $seen.compacted = 0
-  $seen.effort = if ($row['effort'] -is [string] -and $row['effort'] -cmatch '^[A-Za-z0-9_-]+\z') { $row['effort'] } else { '' }
-  $seen.context = $counts[0] + $counts[1] + $counts[2] + $counts[3]
-}
-
 # Adds the T and U lines of a transcript, or E.
 function Add-Transcript($file) {
-  $seen = @{ first = ''; last = ''; tool = ''; toolId = ''; file = ''; model = ''; effort = ''; context = ''; compacted = 0 }
+  $path = $file.path
+  $json = $json; $utf8 = $utf8; $latin = $latin; $ordinal = $ordinal; $reply = $reply; $compaction = $compaction; $spaced = $spaced # Faster.
+  $date = [regex]'^[0-9][0-9:.TZ-]+\z'; $word = [regex]'^[A-Za-z0-9_.:-]+\z'; $modelName = [regex]'^[A-Za-z0-9][^\s"\\\x00-\x1F]*\z'
+  $first = $end = $tool = $toolId = $target = $current = $effort = $context = ''
+  $compacted = 0
+  $lines = $typed = $talk = $bad = $answered = $assistant = $loose = $false
   $messages = [Collections.Generic.Dictionary[string, object]]::new()
   $stream = $null
   try {
     $stream = Open-Shared $file.full
-    $source = [IO.StreamReader]::new($stream, $latin, $false, 1MB)
+    $source = [IO.StreamReader]::new($stream, $latin, $false, [int][Math]::Max(4KB, [Math]::Min(1MB, $file.size)))
+    $batch = [Collections.Generic.List[string]]::new()
+    $ends = [string[]]::new(5); $n = 0; $timed = $replied = $false
     # Only replies, compactions, the first time and the last 5 lines matter. Parsing all of them would take far longer.
-    $ends = [object[]]::new(5); $used = [bool[]]::new(5); $n = 0; $timed = $replied = $false
-    while ($null -ne ($line = $source.ReadLine())) {
-      $use = $true
-      if ($line.IndexOf($reply, $ordinal) -ge 0) { $replied = $true }
-      elseif ($line.IndexOf($compaction, $ordinal) -lt 0) {
-        $use = -not $timed -and $line.IndexOf('"timestamp":"', $ordinal) -ge 0
-        if ($use) { $timed = $true }
+    # Stage 0 goes over the file, and stage 2 takes the last lines. They are taken in groups, so as not to keep them all.
+    $stage = 0
+    while ($stage -lt 3) {
+      $batch.Clear(); $size = 0; $last = $false
+      if ($stage -eq 0) {
+        while ($null -ne ($line = $source.ReadLine())) {
+          $ends[$n++ % 5] = $line
+          if ($line.IndexOf($reply, $ordinal) -ge 0) { $replied = $true }
+          elseif ($line.IndexOf($compaction, $ordinal) -lt 0) {
+            if ($timed -or $line.IndexOf('"timestamp":"', $ordinal) -lt 0) { continue }
+            $timed = $true
+          }
+          $batch.Add($line); $size += $line.Length
+          if ($size -gt 4000000) { break }
+        }
+        if ($null -eq $line) {
+          $stage = 2
+          if (-not $replied -and $n -gt 5) { $stage = 1; $stream.Position = 0; $source.DiscardBufferedData() }
+        }
+      } elseif ($stage -eq 1) { # Without replies: look for signs that their type has another name.
+        while ($null -ne ($line = $source.ReadLine())) {
+          if ($line.IndexOf('"role":"assistant"', $ordinal) -lt 0 -and $line.IndexOf('"type":"tool_result"', $ordinal) -lt 0) { continue }
+          $batch.Add($line); $size += $line.Length
+          if ($size -gt 4000000) { break }
+        }
+        if ($null -eq $line) { $stage = 2 }
+      } else {
+        for ($i = 0; $i -lt 5; $i++) { $line = $ends[($n + $i) % 5]; if ($line) { $batch.Add($line) } }
+        $last = $true; $stage = 3
       }
-      if ($use) { Read-Line $line $false }
-      $ends[$n] = $line; $used[$n] = $use
-      if (++$n -eq 5) { $n = 0 }
-    }
-    if (-not $replied) { # Look for signs that the type of replies has another name.
-      $stream.Position = 0; $source.DiscardBufferedData()
-      while ($null -ne ($line = $source.ReadLine())) {
-        if ($line.IndexOf('"role":"assistant"', $ordinal) -ge 0 -or $line.IndexOf('"type":"tool_result"', $ordinal) -ge 0) { Read-Line $line $false }
+
+      foreach ($line in $batch) {
+        if ($line.Length -eq 0 -or $line[0] -ne '{') { continue }
+        try { $row = $json.DeserializeObject($utf8.GetString($latin.GetBytes($line))) } catch { continue } # Claude Code is still writing this line.
+        if ($row -isnot [Collections.IDictionary]) { continue }
+        $lines = $true
+        # A new format shows at the end, and looking in every line would take long.
+        if ($last -and $line.Length -lt 100000 -and $spaced.IsMatch($line)) { $loose = $true }
+        $type = $row['type']
+        if ($type -is [string] -and $type) { $typed = $true }
+        $time = $row['timestamp']
+        if ($time -is [string] -and $date.IsMatch($time)) {
+          if (-not $first -or [string]::CompareOrdinal($time, $first) -lt 0) { $first = $time }
+          if ([string]::CompareOrdinal($time, $end) -gt 0) { $end = $time }
+        }
+        $message = $row['message']; $use = $call = $output = $id = $model = $null; $results = $false
+        if ($message -is [Collections.IDictionary]) {
+          $id = $message['id']; $model = $message['model']; $use = $message['usage']
+          if ($use -is [Collections.IDictionary]) {
+            $output = $use['output_tokens']
+            if ($output -isnot [int] -and $output -isnot [long]) { $output = $null }
+          }
+          foreach ($block in $message['content']) {
+            if ($block -isnot [Collections.IDictionary]) { continue }
+            if ($block['type'] -ceq 'tool_use') { $call = $block } elseif ($block['type'] -ceq 'tool_result') { $results = $true }
+          }
+          if ($null -ne $output -and $message['role'] -ceq 'assistant') { $answered = $true }
+        }
+        if ($type -cne 'assistant') {
+          if ($type -ceq 'user') { $talk = $true; if ($results) { $answered = $true } }
+          elseif ($type -ceq 'system' -and $row['subtype'] -ceq 'compact_boundary') { $compacted = 1; $context = '' }
+          continue
+        }
+        $talk = $assistant = $true
+        # A message has one line per block, so only another message without a tool call means the tool is over.
+        if ($call -and $call['name'] -is [string] -and $word.IsMatch($call['name'])) {
+          $tool = $call['name']; $toolId = $id; $target = ''
+          if ($tool -cin 'Read', 'Edit', 'Write', 'NotebookEdit' -and $call['input'] -is [Collections.IDictionary]) {
+            $target = $call['input']['file_path']
+            if ($target -isnot [string]) { $target = $call['input']['notebook_path'] }
+          }
+        } elseif ($id -cne $toolId) { $tool = $target = '' }
+        if ($model -ceq '<synthetic>') { continue }
+        if ($id -isnot [string] -or -not $id -or $null -eq $output -or $model -isnot [string] -or ($model -cne $current -and -not $modelName.IsMatch($model))) { $bad = $true; continue }
+        # The last line of a message has its final count.
+        $counts = [long[]]@($output, ($use['input_tokens'] -as [long]), ($use['cache_read_input_tokens'] -as [long]), ($use['cache_creation_input_tokens'] -as [long]))
+        $messages[$id] = $model, $counts
+        $current = $model; $effort = $row['effort']; $compacted = 0
+        $context = $counts[0] + $counts[1] + $counts[2] + $counts[3]
       }
-    }
-    for ($i = 0; $i -lt 5; $i++) {
-      $at = ($n + $i) % 5
-      if ($null -eq $ends[$at]) { continue }
-      if (-not $used[$at]) { Read-Line $ends[$at] $true }
-      elseif ($ends[$at].Length -lt 100000 -and $spaced.IsMatch($ends[$at]) -and (ConvertFrom-Object $ends[$at])) { $seen.loose = $true }
     }
   } catch {
-    if (-not (Test-Gone $_)) { $out.Add("E`t$($file.path)") }
+    if (-not (Test-Gone $_)) { $out.Add("E`t$path") }
     return
   } finally { if ($stream) { $stream.Dispose() } }
 
+  $odd = ($lines -and -not $typed) -or ($talk -and -not $first) -or ($bad -and -not $messages.Count) -or ($answered -and -not $assistant) -or $loose
+  $target = if ($target -is [string] -and $target) { Format-Text $target.Substring($target.LastIndexOfAny([char[]]'\/') + 1) } else { '' }
+  if ($effort -isnot [string] -or $effort -cnotmatch '^[A-Za-z0-9_-]+\z') { $effort = '' }
+  $out.Add("T`t$path`t$first`t$end`t$([int]$odd)`t$tool`t$target`t$current`t$effort`t$context`t$compacted")
+  if (-not $messages.Count) { return }
   $sums = [Collections.Generic.Dictionary[string, object]]::new()
   foreach ($entry in $messages.Values) {
-    $sum = $sums[$entry[0]]
-    if (-not $sum) { $sums[$entry[0]] = $sum = [long[]]::new(4) }
-    for ($i = 0; $i -lt 4; $i++) { $sum[$i] += $entry[1][$i] }
+    $model, $counts = $entry
+    $sum = $sums[$model]
+    if ($sum) { $sum[0] += $counts[0]; $sum[1] += $counts[1]; $sum[2] += $counts[2]; $sum[3] += $counts[3] } else { $sums[$model] = $counts }
   }
-  $odd = ($seen.lines -and -not $seen.typed) -or ($seen.talk -and -not $seen.first) -or ($seen.bad -and -not $messages.Count) -or
-    ($seen.answered -and -not $seen.assistant) -or $seen.loose
-  $out.Add((@('T', $file.path, $seen.first, $seen.last, [int][bool]$odd, $seen.tool, $seen.file, $seen.model, $seen.effort, $seen.context, $seen.compacted) -join "`t"))
-  foreach ($model in $sums.Keys) { $out.Add("U`t$($file.path)`t$model`t$($sums[$model] -join "`t")") }
+  foreach ($model in $sums.Keys) { $out.Add("U`t$path`t$model`t$($sums[$model] -join "`t")") }
 }
 
 # --- Branches. It doesn't run git, which may not be installed.
@@ -472,7 +503,7 @@ function Read-All {
   $transcripts = @(Find-Transcripts $session.id)
 
   # The small ones first. If not all fit in the time of this run, what was read is kept, and the next one goes on.
-  $stale = @(foreach ($file in $transcripts) { if (Test-Stale $file) { $file } })
+  $stale = @(foreach ($file in $transcripts) { if ($file.stale) { $file } })
   $sizes = [long[]]@(foreach ($file in $stale) { $file.size })
   $order = [int[]]@(for ($i = 0; $i -lt $stale.Length; $i++) { $i })
   [Array]::Sort($sizes, $order)
@@ -486,11 +517,11 @@ function Read-All {
     $read += $file.size
   }
 
-  # Branches never take long: those left out are asked for again the next time.
-  $began = $clock.ElapsedMilliseconds
+  # With many, the rest are asked for again the next time, so that no run takes long.
+  $began = $clock.ElapsedMilliseconds; $looked = 0
   foreach ($file in $transcripts) {
-    if ($clock.ElapsedMilliseconds - $began -gt 100 -or $clock.ElapsedMilliseconds -gt $Budget) { break }
-    if ($asked.Contains($file.path) -or (-not $knownTranscripts.ContainsKey($file.path) -and -not $file.finished)) { Add-Branch $file.path $file.full $false }
+    if (($looked -ge 20 -and $clock.ElapsedMilliseconds - $began -gt 100) -or $clock.ElapsedMilliseconds -gt $Budget) { break }
+    if ($asked.Contains($file.path) -or (-not $knownTranscripts.ContainsKey($file.path) -and -not $file.finished)) { Add-Branch $file.path $file.full $false; $looked++ }
   }
 }
 

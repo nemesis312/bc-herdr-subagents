@@ -228,13 +228,13 @@ test("real: paths over 260 characters, with accents, emoji, spaces and quotes", 
   mkdirSync(join(deep, "wt"));
   writeFileSync(join(deep, "wt/.git"), "gitdir: ../repo/.git\n");
   main(lines({ ...asked(1, "Go"), cwd: join(deep, "repo") }, said("msg_1", 1, usage(1))));
-  meta("a1", { description: "ñ 😀 中文 \ud83d" });
+  meta("a1", { description: "ñ 😀 中文 \ud83d" }); // Windows turns half an emoji into a replacement character.
   transcript("a1", lines({ ...said("msg_1", 1, usage(2), tool("Read", { file_path: join(deep, "ñ 😀.md") })), cwd: join(deep, "wt") }));
   move();
   assert.ok(join(deep, ".claude").length > 300);
   const { main: root, agents: [agent] } = await new Collector({ reader: new Reader({ exec, home: deep }) }).collect("t1c");
   assert.deepEqual([root.models, root.branch], [{ "claude-a": tokens(1) }, "ñ/😀"]);
-  assert.deepEqual([agent.task, agent.models, agent.tool.file, agent.branch], ["ñ 😀 中文 \ud83d", { "claude-a": tokens(2) }, "ñ 😀.md", "ñ/😀"]);
+  assert.deepEqual([agent.task, agent.models, agent.tool.file, agent.branch], ["ñ 😀 中文 \ufffd", { "claude-a": tokens(2) }, "ñ 😀.md", "ñ/😀"]);
 });
 
 test("real: folders and files behind links", real, async () => {

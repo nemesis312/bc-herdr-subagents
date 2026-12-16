@@ -19,7 +19,7 @@ mark("$json.MaxJsonLength = [int]::MaxValue; $json.RecursionLimit = 1000", "json
 mark("if ($Known) { Read-Known }", "session+known");
 mark("$transcripts = @(Find-Transcripts $session.id)", "list");
 mark("[Array]::Sort($sizes, $order)", "stale");
-mark("# Branches never take long: those left out are asked for again the next time.", "transcripts");
+mark("# With many, the rest are asked for again the next time, so that no run takes long.", "transcripts");
 mark("if ($Branch) { Add-Branch $Branch (\"$root\\projects\\\" + $Branch.Substring(2).Replace('/', '\\')) $true } else { Read-All }", "branches");
 const copy = join(home, "copy.ps1");
 writeFileSync(copy, script);
