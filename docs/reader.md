@@ -39,17 +39,17 @@ It rejects if nothing could be read. Every complete `meta.json` has its `fields`
 ### How one run per refresh fits (Windows)
 
 ```js
-new WindowsReader({ exec, home, script, pids })
+new WindowsReader({ exec, script, pids })
 reader.problem // null, "forbidden", "marked" or "failed"
 ```
 
-`script` is the full path of `reader.ps1`. `pids(terminal)` gives `{ foreground, own }`: the terminal's process in front, and the one Herdr started. Either may be missing. Without both there is no Claude, and nothing runs.
+`script` is the full path of `reader.ps1`. It runs in that folder, and finds the person's home folder itself. `pids(terminal)` gives `{ foreground, own }`: the terminal's process in front, and the one Herdr started. Either may be missing. Without both there is no Claude, and nothing runs.
 
 - The script finds the session, lists it, applies the rule of `staleFiles()` and prints all the lines at once. `parseList` and `parseRead` each skip the other's lines, so both take the whole output.
 - It looks first at the process in front. Only if that isn't a session with entrypoint `cli`, it goes up from every Claude to the terminal's own process, and then it picks by the rule of `pickSession()`: of the complete `S` lines with entrypoint `cli`, a valid ID and a start, the one that started first.
 - The reader remembers what each `meta.json` said, with its stamp, and the script prints an `A` line only for those that changed. One changed in the last 2 seconds is read again, as its time is in whole seconds.
 - `follow()` only notes who to ask about. The next run looks them up, if 30 s have passed. A transcript that is new to the script is looked up in the same run, so the first one already has the branches.
-- What the script needs to know goes in its command line, as `reader.ps1` describes: the stamps, whether an agent had finished, and whose branch is due. Herdr's `exec` has no standard input, and Windows stops at 32,767 characters. 300 agents take about 23,200. What doesn't fit, from some 400 agents on, is left out and read again each time: slower, but never wrong. No file is written.
+- What the script needs to know goes in its command line, as Herdr's `exec` has no standard input and no file is written. Windows logs that line, so it has [only numbers, and few](#what-windows-logs).
 - If there isn't time for every transcript, it reads the smallest ones and prints `I`. The next run goes on.
 
 `problem` says why the last run couldn't read anything:
@@ -57,11 +57,34 @@ reader.problem // null, "forbidden", "marked" or "failed"
 | | |
 |---|---|
 | `null` | It could, or Claude Code's folder isn't there |
-| `"forbidden"` | This PC doesn't allow scripts: a policy forbids them, or restricts PowerShell |
+| `"forbidden"` | This PC doesn't allow scripts: a company's policy or the person's own choice forbids them, or PowerShell is restricted |
 | `"marked"` | Windows marked `reader.ps1` as downloaded |
 | `"failed"` | Anything else, such as no answer in time |
 
 Error messages are translated, so it doesn't look at them. After a run that failed, a second one asks for the policy and the file's mark. It is a single command, which Windows allows where it doesn't allow script files.
+
+`RemoteSigned`, given for one run, counts more than what someone chose with `Set-ExecutionPolicy` for themselves or for the PC. So the same command runs once before the first run for a terminal, and if the choice is `AllSigned` or `Restricted`, the script isn't started. Without a choice, which is how Windows comes, it is. If the choice changes while the panel is open, the script sees it in the registry before it reads anything, and ends with 5. From then on the command goes first again, at most once a minute. A script that the person has signed themselves isn't told apart.
+
+### What Windows logs
+
+Each start of PowerShell 5.1 leaves several entries with its whole command line in the event log "Windows PowerShell", which other programs and users of the PC may be able to read. That can't be switched off for one program. So the arguments never have a folder, a name, or the ID of a session or an agent. Not a hash of them either, as a folder's name can be guessed and its hash compared.
+
+What identifies a file is its mark: the last 10 digits of its creation time, the identity in its `F` line. The script gets:
+
+| | |
+|---|---|
+| `-Foreground`, `-Terminal`, `-Budget` | Two process numbers, and the milliseconds it has |
+| `-Main` | The mark of the session's main transcript. If it isn't that one any more, as after `/clear`, the rest doesn't count and everything is read |
+| `-Since` | Every file last changed before this second has been read. It is 2 s before the newest file or the last run, whichever is older |
+| `-Again` | The marks of older files that weren't read |
+| `-Same` | The stamps of newer files that were |
+| `-Wait` | The mark and size of transcripts over 20 MB read less than 10 s ago |
+| `-Ask` | The marks of the transcripts whose branch is due |
+| `-Branch` | For a run that only looks up one branch, the mark of its transcript |
+
+The collector sees every file's stamp in the `F` lines. If a file changed and kept an older time, so that the script took it for known, or if two files have the same mark, it finds out there. Then a second run follows at once and reads it. That also happens when a transcript is moved, as its mark stays the same, and it's rare. If the list doesn't fit in the 32,767 characters that Windows allows, files are read again instead.
+
+On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which is a few hours of Claude working without a pause. `test/windows/log.js` measures it.
 
 `staleFiles()` as a rule: read a transcript if it isn't in `known`, or if its stamp changed. But wait if it's over 20,000,000 bytes, `recent`, has the same identity, isn't smaller than before and its agent hasn't finished.
 
@@ -116,7 +139,7 @@ I
 
 **F**: one for each of the session's files:
 
-- `./<project>/<session>.jsonl`, in any project.
+- `./<project>/<session>.jsonl`, in any project. On Windows `<project>` is the [folder's mark](#paths).
 - `./<project>/<session>/subagents/agent-*`, both `.meta.json` and `.jsonl`.
 - For a `meta.json` without its transcript next to it, the ones with the same name in `./<project>/*/subagents/`. After `/clear`, a running agent's transcript stays there.
 
@@ -144,7 +167,7 @@ If there are copies, print them all: the collector takes the newest.
 
 ### Paths
 
-Relative to `projects`, starting with `./` and with `/` between folders, also on Windows: `./C--Users-me-app/<session>.jsonl`. The same file must always have the same path, letter by letter, because the collector remembers it by its path.
+Relative to `projects`, starting with `./` and with `/` between folders, also on Windows. Claude Code names a project's folder after the working folder, such as `C--Users-me-app`. The Windows reader prints the last 10 digits of that folder's creation time instead: `./1234567890/<session>.jsonl`. Folders made at the same moment have the same one, so the second by name gets `-2` after it, and so on. The macOS one prints the name. The same file must always have the same path, letter by letter, because the collector remembers it by its path.
 
 ### Size, time and identity
 
@@ -191,6 +214,7 @@ A session with prompts and no replies is fine.
 |---|---|
 | 0 | It ran to the end. Single files may still have an `E` |
 | 3 | `.claude`, `sessions` or `projects` isn't there |
+| 5 | Windows only: the person chose a policy that forbids scripts |
 | Any other | It failed, and none of its output is used |
 
 ## Branches
@@ -208,16 +232,22 @@ On Windows one run looks up several, and prints a `B` line for each, with the co
 
 | Code | | What the panel does |
 |---|---|---|
-| 6 | The folder may not answer: it is on the network, behind a symbolic link, or only in the cloud | Asks about it in a run of its own (`-Branch`), which is stopped after 5 s |
+| 6 | The folder may not answer: it is on the network or behind a symbolic link, or its `.git` file or `HEAD` is only in the cloud | Asks about it in a run of its own (`-Branch`), which is stopped after 5 s |
 
-The name has no control characters, as they would break the line. Windows says whether a drive is on the network without asking the network, so the first run never waits. If there are too many lookups, the rest have no line and are asked about again in the next run. When a folder on this PC has a `.git` file that points to another computer, the answer is no branch: opening that would send the other computer proof of who the user is.
+The name has no control characters, as they would break the line. Windows says whether a drive is on the network without asking the network, so the first run never waits. If there are too many lookups, the rest have no line and are asked about again in the next run.
+
+Opening a folder of another computer sends it proof of who the user is. The only one the reader opens is an agent's own working folder, where the agent already is. Nothing that a repo says leads to another: not the path in a `.git` file, and not a link in place of `.git` or `HEAD`, or on the way to them. The script asks each link where it leads, without opening what is behind it, and follows it only on this computer. Otherwise the answer is no branch, at once. In a working folder on the network, no link is followed.
 
 ## Privacy
 
 Only these fields may leave a script, on any output. No prompts, replies, commands, working folders, computer name or environment values, and errors carry no paths. `collect.test.js` checks this.
 
+There is one exception, on macOS: the name of the project folder in the paths is made of the folder where the session started, such as `-Users-me-app`. It stays in the panel's memory and is never shown. Windows' lines don't have it.
+
+On Windows, what goes into the script matters too, as [Windows logs it](#what-windows-logs). `reader-windows.test.js` looks for private words in the log itself.
+
 ## Testing a reader
 
 `test/made-up.js` has the made-up sessions. `collect.test.js`, `branches.test.js` and `lines.test.js` have the expected results, and get everything that depends on the system from `system.js`, which is `system-mac.js` or `system-windows.js`. How each one runs, and what only its system has, is in `reader-mac.test.js` and `reader-windows.test.js`.
 
-Only GitHub's Windows job runs the real `reader.ps1`. It also runs two files that `npm test` leaves out: `test/windows/policies.js`, which changes the script policy of the whole PC, and `test/windows/speed.js`, which only prints times.
+Only GitHub's Windows job runs the real `reader.ps1`. It also runs three files that `npm test` leaves out: `test/windows/policies.js`, which changes the script policy of the whole PC, and `test/windows/speed.js` and `log.js`, which only print times and how much is logged.

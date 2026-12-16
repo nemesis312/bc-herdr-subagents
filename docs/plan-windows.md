@@ -29,7 +29,8 @@ Claude Code inside WSL, which gets its own small release once it can be tested. 
 | Session and agent files look the same | Same fields as on the Mac, except that the agents seen had no `finished` or `worktreeBranch` yet |
 | `pidDomain` holds the computer's name | It is `win32:` and the name. The mod doesn't need it, so it never reads it |
 | Reading whole transcripts is fast enough | Measured on the PC with made-up data, counting PowerShell's start and 300 agents: 20 MB took 421 to 489 ms and 75 MB took 728 ms. PowerShell's start is about 155 ms of that, and the agents' small files about 85 |
-| The finished reader's refreshes are as fast as what was measured | On GitHub's 4 processors, with 300 agents, start included: 0.9 s when a 20 MB transcript changed, 1.3 s for 75 MB and 0.6 s when nothing did. On the same kind of machine the first measurement took 1.1 and 1.6 s, about twice as long as on the PC. The first load, which also reads the agents' transcripts, takes 1.3 and 1.6 s |
+| The finished reader's refreshes are as fast as what was measured | On GitHub's 4 processors, with 300 agents, start included: 0.9 s when a 20 MB transcript changed, 1.3 s for 75 MB and 0.6 s when nothing did. On the same kind of machine the first measurement took 1.1 and 1.6 s, about twice as long as on the PC. The first load, which also reads the agents' transcripts and asks whether scripts are allowed, takes 1.3 to 1.6 s and 1.6 to 2.1 s |
+| Windows logs every start of PowerShell 5.1 | With its whole command line, 8 times per start, in an event log that is 15 MB by default. So the reader's has only numbers. [What it has](reader.md#what-windows-logs) |
 | Herdr has all that task 4 needs | Read in its source: the two process numbers in `terminals()`, and a `watchFolder()` that can be cancelled. It rejects for a folder that isn't there |
 | Calling a PowerShell function is slow | Some tenths of a millisecond each on GitHub's machine. Doing the work inside the loops made the refreshes up to 4 times as fast |
 
@@ -51,10 +52,10 @@ panel ─► reader ──┤                                        ├─► t
 4. **The session comes from `foreground.pid`.** If that isn't a Claude session, for example with a shell inside another, the reader goes up from each Claude process to the tab's own process. It compares start times, so a reused process number can't show the wrong session: the process must have started before the session file says the session did, and every parent before its child. It never reads another process's environment or memory.
 5. **It opens files without locking them,** so Claude Code can go on writing, renaming and deleting them.
 6. **One PowerShell run per refresh, and only when something changed.** Herdr watches Claude Code's `sessions` and `projects` folders while the panel is visible, with a slow check in case a change is missed. Times and the "quiet" status move on without running anything. After each run it rests twice what the run took, so a slow PC shows changes later instead of working all the time. [The numbers](reader.md#when-it-runs-on-windows).
-7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. An agent seen for the first time is looked up in that same run. Folders on the network, behind a symbolic link or kept only in the cloud are asked separately, so one that doesn't answer can't hold up the rest. A `.git` file can't send the reader to another computer.
-8. **v2's privacy rules hold.** Prompts, answers, commands and working folders stay inside the script, and error messages carry no paths.
-9. **The script is allowed for its own run only,** with PowerShell's `RemoteSigned` setting. Nothing on the PC changes. If a company's policy still forbids it, the panel says so and doesn't look for a way around.
-10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, on the PC where it was measured. The reader goes through the whole transcript line by line, the fastest of the four ways tried. It reads an agent's small file again only if it changed. What it must know goes in its command line, so it writes no file. Reading only what was added would save at most 160 ms at 20 MB, so it isn't worth the extra work now.
+7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. An agent seen for the first time is looked up in that same run. Folders on the network, behind a symbolic link or kept only in the cloud are asked separately, so one that doesn't answer can't hold up the rest. Nothing in a repo, neither a `.git` file nor a link, leads the reader to another computer. A repo whose data is on another computer or a network drive than the working folder shows no branch.
+8. **v2's privacy rules hold.** Prompts, answers, commands and working folders stay inside the script, and error messages carry no paths. What goes into the script has no folders, names or IDs either, as Windows logs it.
+9. **The script is allowed for its own run only,** with PowerShell's `RemoteSigned` setting. Nothing on the PC changes. If a company's policy forbids scripts, or the person chose so for themselves or the PC, the panel says so and doesn't look for a way around. That takes one more start of PowerShell when the panel is opened, and none per refresh.
+10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, on the PC where it was measured. The reader goes through the whole transcript line by line, the fastest of the four ways tried. It reads an agent's small file again only if it changed. What it must know goes in its command line as a few numbers, so it writes no file. Reading only what was added would save at most 160 ms at 20 MB, so it isn't worth the extra work now.
 
 ### What the panel says
 
@@ -62,7 +63,7 @@ panel ─► reader ──┤                                        ├─► t
 |---|---|
 | Herdr is set to use WSL | "The subagents panel doesn't support WSL yet." |
 | Scripts are forbidden on this PC | "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files." |
-| The script is blocked because it is marked as downloaded | How to unblock that one file |
+| The script is blocked because it is marked as downloaded | "Windows blocked one of this panel's files because it was downloaded. To allow only that file:", and four steps with the folder to copy |
 | Anything else | The same as in v2 |
 
 ## Tasks
@@ -105,10 +106,12 @@ Only the PC can confirm that Herdr itself gives the process numbers and reports 
 
 ### 5. The panel on Windows [4]
 
-- [ ] The new messages, tested. With WSL on, nothing is run.
-- [ ] `Ctrl+Shift+A` opens and closes it on Windows. On the Mac, `Cmd+Shift+A` still does. People who install from the gallery get both, because Herdr has one shortcuts file for every system.
-- [ ] The installer works on Windows and macOS. The steps for people who install from the gallery work without Node or Git.
-- [ ] Plan limits finds the plugin's file, and the plugin installs, saves and uninstalls on Windows.
+- [x] The new messages, tested. With WSL on, nothing is run, and Plan limits and the settings still work.
+- [x] `Ctrl+Shift+A` is set on Windows, and on the Mac `Cmd+Shift+A` still is. Neither is taken in Herdr's default shortcuts for any system. People who install from the gallery get both, because Herdr has one shortcuts file for every system.
+- [x] The installer works on Windows and macOS. The steps for people who install from the gallery work without Node or Git.
+- [x] Plan limits looks for the plugin's file where Claude Code says it keeps it on every system, and the plugin saves by renaming a finished file, which Windows does in one step.
+
+Checked by tests on both systems, with the installer in a temporary folder and a stand-in for the `herdr-app` command. The recipe's PowerShell steps run on GitHub's Windows as they are written, except that the download is a local file. The last box was only read in the code, with the plugin's own tests on a Mac. What needs Herdr or Claude Code on Windows is in task 7.
 
 ### 6. Automated tests, review and documentation [3]
 
@@ -120,6 +123,10 @@ Only the PC can confirm that Herdr itself gives the process numbers and reports 
 
 - [ ] Agents, model, effort, context and branch match Claude Code's own output, with an agent in a worktree and one that finished.
 - [ ] Two Claude tabs, the light and the dark theme, and Copy.
+- [ ] `Ctrl+Shift+A` opens and closes it.
+- [ ] Installing it with the recipe's steps and the real download, without Node or Git.
+- [ ] With `reader.ps1` marked as downloaded, the steps in the panel can be followed as they are written, and then it works.
+- [ ] The plugin installs, saves and uninstalls, and Plan limits shows its numbers.
 - [ ] No console windows flash, and Windows Security doesn't complain.
 - [ ] A change shows within 3 s in a real session, and with Claude idle PowerShell runs at most once a minute.
 - [ ] Left open for 30 minutes with no errors in `herdr-app status`.
