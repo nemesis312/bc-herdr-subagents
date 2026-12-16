@@ -13,7 +13,7 @@
 param(
   [int]$Foreground,  # The terminal's foreground process, or 0.
   [int]$Terminal,    # The terminal's own process, or 0.
-  [int]$Budget = 9000, # Milliseconds this run may take.
+  [int]$Budget = 9000, # Milliseconds this run may take, with the start of PowerShell.
   # What the panel already knows, if the session's main transcript is still the one with the mark $Main. Lists have commas.
   [string]$Main,
   [long]$Since,      # It has read every file last changed before this second (since 1970),
@@ -28,6 +28,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $clock = [Diagnostics.Stopwatch]::StartNew()
+# On a busy PC, PowerShell can take seconds to get here. The panel counts those too, and stops a run that takes too long.
+$limit = $Budget - [Math]::Max(0, ([DateTime]::UtcNow - [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime()).TotalMilliseconds)
 $out = [Collections.Generic.List[string]]::new()
 $ordinal = [StringComparison]::Ordinal
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -267,7 +269,7 @@ function Find-Transcripts([string]$session) {
 $human = '"kind":"human"'; $tagged = '"content":"<'
 $tag = [regex]'"content":"<(?:command-|bash-input>)'
 $user = '"type":"user"'; $toolResult = '"type":"tool_result"'
-$pickMs = 3000 # At most for this, as the agents matter more.
+$pickMs = [Math]::Max(3000, $Budget / 3) # At most for this, as the agents matter more. The panel never gives 9 s, so for it that is 3 s.
 $picking = [Diagnostics.Stopwatch]::new()
 
 # What is found so far in a group of lines.
@@ -771,7 +773,7 @@ function Read-All {
     $file = $stale[$i]
     # Until it knows how fast this PC is, it expects 20 MB per second.
     $perByte = if ($read -gt 5MB) { 1.5 * ($clock.ElapsedMilliseconds - $began) / $read } else { 0.00005 }
-    if ($read -and $clock.ElapsedMilliseconds + $file.size * $perByte -gt $Budget) { $out.Add('I'); break }
+    if ($read -and $clock.ElapsedMilliseconds + $file.size * $perByte -gt $limit) { $out.Add('I'); break }
     Add-Transcript $file
     $read += $file.size
   }
@@ -780,7 +782,7 @@ function Read-All {
   $began = $clock.ElapsedMilliseconds; $looked = 0
   $asked = Read-List $Ask
   foreach ($file in $transcripts) {
-    if (($looked -ge 20 -and $clock.ElapsedMilliseconds - $began -gt 100) -or $clock.ElapsedMilliseconds -gt $Budget) { break }
+    if (($looked -ge 20 -and $clock.ElapsedMilliseconds - $began -gt 100) -or $clock.ElapsedMilliseconds -gt $limit) { break }
     if ($asked.ContainsKey($file.mark) -or ($file.isNew -and -not $file.finished)) { Add-Branch $file.path $file.full $false; $looked++ }
   }
 }

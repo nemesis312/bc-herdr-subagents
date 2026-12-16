@@ -123,7 +123,7 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 
 | | |
 |---|---|
-| `-Foreground`, `-Terminal`, `-Budget` | Two process numbers, and the milliseconds it has |
+| `-Foreground`, `-Terminal`, `-Budget` | Two process numbers, and the milliseconds it has. The start of PowerShell counts, as that alone can take seconds on a PC that is busy or was just started |
 | `-Main` | The mark of the session's main transcript. If it isn't that one any more, as after `/clear`, the rest doesn't count and everything is read |
 | `-Since` | Every file last changed before this second has been read. It is 2 s before the newest file or the last run, whichever is older |
 | `-Again` | The marks of older files that weren't read |
@@ -134,7 +134,7 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 | `-Branch` | For a run that only looks up one branch, the mark of its transcript |
 | `-Prompts` | No value. It also picks [what was typed](#what-you-typed) when it reads the main transcript. So the log says that the section is on, and nothing about the text |
 
-The collector sees every file's stamp in the `F` lines. If a file changed and kept an older time, so that the script took it for known, or if two files have the same mark, it finds out there. Then a second run follows at once and reads it. That also happens when a transcript is moved, as its mark stays the same, and it's rare. If the list doesn't fit in the 32,767 characters that Windows allows, files are read again instead.
+The collector sees every file's stamp in the `F` lines. If a file changed and kept an older time, so that the script took it for known, or if two files have the same mark, it finds out there. Then a second run follows at once and reads it, or the next refresh does if there is no time left. That also happens when a transcript is moved, as its mark stays the same, and it's rare. If the list doesn't fit in the 32,767 characters that Windows allows, files are read again instead.
 
 On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which takes about 2 hours of constant work, as then there is one every 5.5 to 6 s. On a PC where a run takes 3 s there is one every 9 s, and it takes over 3 hours. `watch.test.js` counts the starts, also if Claude wrote in `sessions` all the time: at least an hour and a half. `test/windows/log.js` measures the size of each start and the log's own limit. The time to fill it is worked out from those, and nobody has seen it happen.
 

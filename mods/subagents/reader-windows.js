@@ -233,7 +233,11 @@ export class WindowsReader {
     // The script only knows marks, so it takes a file that was moved, as happens after /clear, for the one that was read.
     // Now that its path is here, a second run reads it. This is rare.
     const skipped = [...stale].some((path) => !fresh.has(path) && !failed.includes(path));
-    if (!skipped || unfinished || second || timeLeft() < 3 * SAVE_MS) return seen;
+    if (!skipped || unfinished || second) return seen;
+    if (timeLeft() < 3 * SAVE_MS) { // The next run reads it. Until then nobody may take it for one without data.
+      this.unfinished = true;
+      return { ...seen, unfinished: true };
+    }
     const stamps = new Map([...list.transcripts.values()].filter(({ path }) => fresh.has(path)).map((file) => [file.path, file]));
     const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft, messages: lines === undefined && messages && !session.unsure ? { due: true } : null }, true);
     if (next.session?.id !== session.id) return next;
