@@ -259,7 +259,7 @@ test("messages: turned on though nothing changed, the transcript is read once", 
     state.collector.showMessages(true);
     assert.equal(await state.collect(1000), before, "the agents don't change");
     const { given } = state.runs.at(-1);
-    assert.deepEqual([given["-First"], given["-Again"], given["-Wait"], /:8:7/.test(given["-Same"])], ["7", again, undefined, false], name);
+    assert.deepEqual([given["-First"], given["-Again"], given["-Wait"], /:8:7/.test(given["-Same"])], [`7:${list[1].slice(2).split(":")[0]}`, again, undefined, false], name);
     assert.deepEqual(messagesOf(state), ["ok", ["Hi"]]);
     const runs = state.runs.length;
     await state.collect(1000);
@@ -603,17 +603,35 @@ test("real: what a run had no time for goes first in the next one, though a smal
   assert.equal((await c.collect("t1c")).agents[0].models["claude-a"].output, 30);
 });
 
+/** Gives files the same creation time, as those often have that are made right after each other. */
+const sameMoment = (files) => execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "foreach ($file in $env:FILES.Split('|')) { [IO.File]::SetCreationTimeUtc($file, [DateTime]::new(2026, 1, 1)) }"],
+  { env: { ...process.env, FILES: files.join("|") } });
+
 test("real: what a run had no time for goes first in the next one, though a smaller file was made at the same moment", real, async () => {
   register(claude());
   const files = [main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1)))), transcript("a1", lines(said("msg_3", 1, usage(2))))];
   meta("a1");
-  execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "foreach ($file in $env:FILES.Split('|')) { [IO.File]::SetCreationTimeUtc($file, [DateTime]::new(2026, 1, 1)) }"], { env: { ...process.env, FILES: files.join("|") } });
+  sameMoment(files);
   assert.equal(markOf(files[0]), markOf(files[1]));
   const c = collector({ exec: (command, args, options) => exec(command, args.map((arg, i) => (args[i - 1] === "-Budget" ? "1" : arg)), options) });
   assert.deepEqual(await c.collect("t1c"), { state: "loading" });
   transcript("a1", lines(said("msg_3", 1, usage(30))));
   assert.equal((await c.collect("t1c")).state, "ok");
   assert.deepEqual(calls.slice(2), ["list", [`./${PROJECT}/${NEW}.jsonl`]]);
+});
+
+test("real: an agent with the same mark, size and time as one that was read is read too", real, async () => {
+  register(claude());
+  const files = ["a1", "a2"].map((id) => { meta(id); return transcript(id, lines(said("msg_2", 1, usage(5)))); });
+  main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1))));
+  sameMoment(files);
+  const now = Date.now() / 1000;
+  for (const file of files) utimesSync(file, now, now);
+  let runs = 0; // The first two have time for one file each.
+  const c = collector({ exec: (command, args, options) => exec(command, args.map((arg, i) => (args[i - 1] === "-Budget" && ++runs < 3 ? "1" : arg)), options) });
+  for (let n = 0; n < 2; n++) assert.deepEqual(await c.collect("t1c"), { state: "loading" });
+  const { state, agents } = await c.collect("t1c");
+  assert.deepEqual([state, ...agents.map(({ models }) => models)], ["ok", { "claude-a": tokens(5) }, { "claude-a": tokens(5) }]);
 });
 
 // --- Branches, in the run that reads everything else.

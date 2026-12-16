@@ -129,7 +129,7 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 | `-Again` | The marks of older files that weren't read |
 | `-Same` | The stamps of newer files that were |
 | `-Wait` | The mark and size of transcripts over 20 MB read less than 10 s ago |
-| `-First` | The mark of the transcript to read before the rest |
+| `-First` | The mark and size of the transcript to read before the rest. Agents that start together can have the same mark, and the size tells them apart |
 | `-Ask` | The marks of the transcripts whose branch is due |
 | `-Branch` | For a run that only looks up one branch, the mark of its transcript |
 | `-Prompts` | No value. It also picks [what was typed](#what-you-typed) when it reads the main transcript. So the log says that the section is on, and nothing about the text |

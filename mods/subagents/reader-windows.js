@@ -182,7 +182,8 @@ export class WindowsReader {
     const [first] = [...(owed ?? [])].map((path) => this.last.listed.get(path)).filter(Boolean).sort((a, b) => b.size - a.size);
     // A failure here must not keep the agents from being read, so for a while it goes without the messages.
     const picks = Boolean(messages) && Math.abs(started - this.failedAt) >= ALONE_MS, again = picks && messages.due ? this.last.main : null;
-    if (first ?? again) args.push("-First", (first ?? again).inode);
+    const goesFirst = first ?? again;
+    if (goesFirst) args.push("-First", `${goesFirst.inode}:${goesFirst.size}`);
     const last = picks ? ["-Prompts"] : [];
     const used = [this.powershell, ...OPTIONS, ...ALLOW, "-File", ".\\reader.ps1", ...args, ...last].reduce((sum, arg) => sum + arg.length + 3, 100);
     const read = new Map([...known, ...this.metas].map(([path, { stamp }]) => [path, stamp]));

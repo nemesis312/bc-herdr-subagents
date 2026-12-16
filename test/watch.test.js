@@ -525,10 +525,12 @@ function byTheScript(pc, speed) {
   pc.print = (args) => {
     if (!pc.checks) return "";
     const given = (name) => args[args.indexOf(name) + 1], list = (name) => (args.includes(name) ? given(name).split(",") : []);
-    const text = print.call(pc), waiting = new Map(list("-Wait").map((each) => each.split(":"))), [first] = list("-First");
+    const text = print.call(pc), waiting = new Map(list("-Wait").map((each) => each.split(":"))), [first, atLeast] = list("-First").flatMap((each) => each.split(":"));
     const due = [...text.matchAll(/^F ((\d+):\d+:(\d+)) (.+\.jsonl)$/gm)].map(([, stamp, size, mark, path]) => ({ stamp, size: Number(size), mark, path }))
       .filter(({ stamp, size, mark, path }) => read.get(path) !== stamp && !(size > 20e6 && size >= Number(waiting.get(mark) ?? Infinity)))
-      .sort((a, b) => (b.mark === first) - (a.mark === first) || a.size - b.size);
+      .sort((a, b) => a.size - b.size);
+    const same = due.filter(({ mark }) => mark === first), next = same.find(({ size }) => size >= Number(atLeast)) ?? same.at(-1);
+    if (next) due.unshift(...due.splice(due.indexOf(next), 1));
     const now = new Set();
     let bytes = 0;
     const elapsed = () => START_MS + bytes / speed * 1000;

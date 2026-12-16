@@ -20,7 +20,7 @@ param(
   [string]$Again,    # but not the ones with these marks.
   [string]$Same,     # It has also read these later ones, by their whole stamp.
   [string]$Wait,     # <mark>:<size> of big transcripts it read a moment ago: they can wait if they only grew.
-  [string]$First,    # The mark of a transcript to read before the rest, as the last run had no time for it.
+  [string]$First,    # <mark>:<size> of a transcript to read before the rest, as the last run had no time for it.
   [string]$Ask,      # The marks of transcripts whose branch is due.
   [string]$Branch,   # Only looks up the branch of the transcript with this mark, also in a folder that may not answer.
   [switch]$Prompts,  # Also prints what the person typed in the session, when it reads its main transcript.
@@ -762,7 +762,10 @@ function Read-All {
   $sizes = [long[]]@(foreach ($file in $stale) { $file.size })
   $order = [int[]]@(for ($i = 0; $i -lt $stale.Length; $i++) { $i })
   [Array]::Sort($sizes, $order)
-  if ($First) { $order = [int[]]@(foreach ($i in $order) { if ($stale[$i].mark -ceq $First) { $i } }; foreach ($i in $order) { if ($stale[$i].mark -cne $First) { $i } }) }
+  # Files made at the same moment have the same mark. Transcripts only grow, so it's the smallest of them with at least that size.
+  $next = -1; $wanted = Read-List $First
+  foreach ($i in $order) { if ($wanted.ContainsKey($stale[$i].mark)) { $next = $i; if ($stale[$i].size -ge $wanted[$stale[$i].mark]) { break } } }
+  if ($next -ge 0) { $order = [int[]]@($next; foreach ($i in $order) { if ($i -ne $next) { $i } }) }
   $read = 0; $began = $clock.ElapsedMilliseconds
   foreach ($i in $order) {
     $file = $stale[$i]
