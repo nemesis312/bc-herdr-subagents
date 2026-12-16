@@ -28,8 +28,9 @@ Claude Code inside WSL, which gets its own small release once it can be tested. 
 | Windows reports changes to transcripts | 13 changes seen in 20 seconds |
 | Session and agent files look the same | Same fields as on the Mac, except that the agents seen had no `finished` or `worktreeBranch` yet |
 | `pidDomain` holds the computer's name | It is `win32:` and the name. The mod doesn't need it, so it never reads it |
+| Reading whole transcripts is fast enough | Measured on the PC with made-up data, counting PowerShell's start and 300 agents: 20 MB took 421 to 489 ms and 75 MB took 728 ms. PowerShell's start is about 155 ms of that, and the agents' small files about 85 |
 
-Not known yet: the speed with large transcripts. The largest on the PC was 0.4 MB and took 10 ms, so 20 MB could take about half a second. Also several Claude tabs at once, `finished` and worktrees on Windows, and how antivirus programs react to the reader.
+Not known yet: the speed on slower PCs (this one has 32 processors). Also several Claude tabs at once, `finished` and worktrees on Windows, and how antivirus programs react to the reader.
 
 ## How it works
 
@@ -50,7 +51,7 @@ panel ─► reader ──┤                                        ├─► t
 7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. Folders on network drives are asked separately, so one that doesn't answer can't hold up the rest.
 8. **v2's privacy rules hold.** Prompts, answers, commands and working folders stay inside the script, and error messages carry no paths.
 9. **The script is allowed for its own run only,** with PowerShell's `RemoteSigned` setting. Nothing on the PC changes. If a company's policy still forbids it, the panel says so and doesn't look for a way around.
-10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, if task 1 shows it can be done. It may have to read only what was added since the last time.
+10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, on the PC where it was measured. The reader goes through the whole transcript line by line, the fastest of the four ways tried. It reads an agent's small file again only if it changed. Reading only what was added would save at most 160 ms at 20 MB, so it isn't worth the extra work now.
 
 ### What the panel says
 
@@ -67,8 +68,8 @@ Points are in brackets. Total: 28.
 
 ### 1. Measure first [2]
 
-- [ ] On the PC, with made-up transcripts of 1, 20 and 75 MB: reading everything, reading only what was added, and both with PowerShell's start included.
-- [ ] If 0.5 s can't be met, stop and decide with the user.
+- [x] On the PC, with made-up transcripts of 1, 20 and 75 MB: reading everything, reading only what was added, and both with PowerShell's start included.
+- [x] If 0.5 s can't be met, stop and decide with the user. It can.
 
 ### 2. Separate the reader [3]
 
@@ -126,7 +127,7 @@ Work happens on the branch `feat/windows`, which starts from v2. From task 3 on,
 
 | Risk | What we do |
 |---|---|
-| PowerShell is slow with large transcripts | Measured first, in task 1 |
+| PowerShell is slow with large transcripts, or on slower PCs | Measured in task 1. It runs in the background and only when something changed. If it's too slow for someone, reading only what was added is the next step |
 | Antivirus blocks or slows the reader | A plain, readable script. Checked with Windows Security only: others are a known limit |
 | Two readers drift apart | The same tests run against both |
 | `foreground.pid` misses a Claude inside a second shell | Going up through the parent processes takes over |
