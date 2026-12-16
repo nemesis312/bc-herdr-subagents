@@ -80,6 +80,7 @@ test("details about the last reply", () => {
   const facts = (fields) => replyFacts({ ...replied, ...fields }), main = { name: "main", worktree: false };
   assert.deepEqual(facts({}), ["Effort high", main, "CTX 129k"]);
   assert.deepEqual(facts({ worktree: true }), ["Effort high", { name: "main", worktree: true }, "CTX 129k"]);
+  assert.deepEqual(facts({ branch: null, worktree: true }), ["Effort high", { name: null, worktree: true }, "CTX 129k"]);
   assert.deepEqual(facts({ effort: null }), [main, "CTX 129k"]);
   assert.deepEqual(facts({ effort: null, branch: null, context: null }), []);
   const before = { effort: null, context: null, replied: false };

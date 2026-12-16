@@ -49,7 +49,7 @@ const cut = (start, end) => h_flex().min_w(0)
 
 const branchLine = ({ name, worktree }, t) => h_flex().min_w(0).gap(4).items_center()
   .child(svg("mods/subagents/branch.svg").flex_none().w(10).h(12).text_color(t.muted))
-  .child(div().flex_1().min_w(0).child(cut(name, worktree ? " · worktree" : "")));
+  .child(div().flex_1().min_w(0).child(cut(name ?? "worktree", name && worktree ? " · worktree" : "")));
 
 const doneBox = ({ folded }, t) => h_flex().items_center().justify_center().border_color(t.input).text_size(12).text_color(t.muted)
   .hover((s) => s.text_color(t.foreground)).child(`✓ ${folded} done`);

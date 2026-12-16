@@ -68,6 +68,8 @@ test("each node describes its last reply and its branch", () => {
   assert.deepEqual(of({}), [null, null, null, false, false, null, false]);
   assert.deepEqual(of({ worktree: "agent-1", branch: "fix" }).slice(-2), ["fix", true]);
   assert.deepEqual(of({ worktree: "agent-1", branch: null }).slice(-2), ["agent-1", true]);
+  assert.deepEqual(of({ worktree: true, branch: "fix" }).slice(-2), ["fix", true]);
+  assert.deepEqual(of({ worktree: true, branch: null }).slice(-2), [null, true], "its name isn't known any more");
 
   const value = data();
   Object.assign(value.main, { reply, branch: "main" });

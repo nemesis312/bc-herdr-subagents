@@ -19,10 +19,11 @@ function timeOf({ first, last }, status, now) {
 }
 
 /** What the box says about the last reply, and where the agent works. `context` is null after a compaction, until the
- *  next reply. `worktree` is true only for agents that Claude Code gave their own. */
+ *  next reply. `worktree` is true only for agents that Claude Code gave their own. The collector's is that one's
+ *  branch, or true if its name isn't known. */
 const about = ({ reply, compacted, model, branch, worktree }) => ({
   model: reply?.model ?? model ?? null, effort: reply?.effort ?? null, context: reply?.context ?? null,
-  replied: Boolean(reply), compacted: Boolean(compacted), branch: branch ?? worktree ?? null, worktree: Boolean(worktree),
+  replied: Boolean(reply), compacted: Boolean(compacted), branch: branch ?? (worktree === true ? null : worktree) ?? null, worktree: Boolean(worktree),
 });
 
 /** The main session with its agents below it, each under its caller, oldest first. `data` is the collector's. */

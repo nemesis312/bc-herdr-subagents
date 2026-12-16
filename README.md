@@ -142,8 +142,8 @@ Each agent's box has its model, effort, context and branch, for example `Sonnet 
 
 - Model, effort and context all come from the agent's last reply, so they change only when it replies again. Context is that reply's size in tokens, not a percentage.
 - A part that isn't known is left out: no effort, no branch, or no context right after a compaction. Before the first reply, the box says it is waiting for it.
-- The branch is the one in the agent's latest working folder. While an agent is working or quiet, it is checked again every few seconds, or every 30 on Windows. A finished agent keeps the last branch seen. Reopening the panel forgets it, except for agents with their own worktree.
-- Only agents that Claude Code runs in their own git worktree say "worktree" after the branch.
+- The branch is the one in the agent's latest working folder. While an agent is working or quiet, it is checked again every few seconds, or every 30 on Windows. A finished agent keeps the last branch seen. Reopening the panel forgets it, except for agents whose own worktree is still there.
+- Only agents that Claude Code runs in their own git worktree say "worktree" after the branch. If one ends without changing any files, Claude Code removes its worktree, and the branch's name from the agent's metadata. The box keeps both while the panel stays open. After reopening it, the box says only "worktree".
 - The main session shows the current branch of its folder.
 
 ### Plan limits
@@ -259,7 +259,7 @@ What it takes from them:
 
 - From the list of sessions: the session's ID, start time, kind and whether it is busy.
 - From a transcript: message IDs, model names, effort, token counts, whether it was compacted, times and tool names, plus the file name for Read, Edit, Write and NotebookEdit. Message IDs stay in the shell script that filters the transcript. Prompts, answers and commands never leave that script.
-- From agent metadata: the agent's type, its short task description, its model, its parent, whether it finished or was stopped, and its worktree branch name if it has one.
+- From agent metadata: the agent's type, its short task description, its model, its parent, whether it finished or was stopped, its worktree branch name if it has one, and whether that worktree was removed.
 - From a Claude process, on macOS: only its Herdr terminal ID. The rest of the process's environment is never kept or logged.
 - From Windows' list of processes: their numbers, their parents' numbers and when they started, to find the Claude of the tab. Never their environment or what they were started with.
 

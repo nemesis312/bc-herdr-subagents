@@ -258,6 +258,15 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     assert.deepEqual(uncut(" · CTX 129k"), Array(4).fill("Opus 5.5 · high"));
   });
 
+  test("a worktree whose branch isn't known any more", async () => {
+    const one = await panel();
+    Object.assign(one.data = session(), { agents: [{ ...agent("a1"), branch: null, worktree: true }, { ...agent("a2"), branch: null }] });
+    (await one.read()).draw();
+    const box = (id) => text(find(one.root, id));
+    assert.match(box("box-a1"), /CTX 129kworktree$/);
+    assert.doesNotMatch(box("box-a2"), /worktree|null/);
+  });
+
   const MINUTE = 60e3, HOUR = 60 * MINUTE;
   const reading = (used = 62) => JSON.stringify({ v: 1, readAt: START - 100e3, fiveHour: { usedPct: used, resetsAt: START + 2 * HOUR }, sevenDay: { usedPct: 41, resetsAt: START + 50 * HOUR } });
   const has = (one, words) => text(one.root).includes(words);

@@ -240,8 +240,8 @@ function Find-Transcripts([string]$session) {
             $texts = @(foreach ($text in $texts) { Format-Text $text })
             $texts[3] = $parent
           }
-          $flags = foreach ($key in 'finished', 'stoppedByUser') { $flag = $row[$key]; if ($flag -is [bool]) { if ($flag) { 'true' } else { 'false' } } else { '' } }
-          $out.Add("A`t$path`t$($texts[0])`t$($texts[1])`t$($texts[2])`t$($texts[3])`t$($flags[0])`t$($flags[1])`t$($texts[4])")
+          $flags = foreach ($key in 'finished', 'stoppedByUser', 'worktreeCleanlyRemoved') { $flag = $row[$key]; if ($flag -is [bool]) { if ($flag) { 'true' } else { 'false' } } else { '' } }
+          $out.Add("A`t$path`t$($texts[0])`t$($texts[1])`t$($texts[2])`t$($texts[3])`t$($flags[0])`t$($flags[1])`t$($texts[4])`t$($flags[2])")
         }
       }
       $copy = $metas[$id]

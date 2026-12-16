@@ -14,7 +14,7 @@ The panel fills its pane: theme `surface` background, `foreground` text at 13px.
   - A 32px circle with two initials, in the model's color: Opus `ansi1`, Sonnet `ansi5`, Haiku `ansi6`, Fable `ansi2`, any other `muted`.
   - The name at 13px, then the task and the status at 12px, with a 6px status dot. The main session is called "Claude", and its task is the terminal's title without the spinner.
   - In `muted`, the last reply: "Sonnet 5.5 · high · CTX 129k". Context is a size in tokens, never a percentage.
-  - In `muted`, a branch icon and the branch. " · worktree" follows only for agents that Claude Code gave their own git worktree.
+  - In `muted`, a branch icon and the branch. " · worktree" follows only for agents that Claude Code gave their own git worktree. If its branch isn't known, "worktree" stands alone.
   - What isn't known is left out. Before the first reply, the line says "Sonnet · waiting for first reply", or "Waiting for first reply" without a model. When text doesn't fit, the model or the branch is cut, never the context or "worktree".
 - **The done box** is 36px high, with an `input` border and "✓ 12 done" in `muted`.
 - **Lines** are 2px, in the status color of the agent they lead to. They are dashed (6 on, 5 off) for working and stopped agents, and solid for the rest.
@@ -212,7 +212,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 - **Registry:** `~/.claude/sessions/<pid>.json` has `sessionId`, `startedAt` in milliseconds, `entrypoint` and `status` (`busy` while working). Match the process to the pane by `HC_TERMINAL_ID` in its environment, never by folder. `ps` prints the arguments first, and they can mention any terminal, so take them out. On Windows, take the process in front from `terminals()`, and if it isn't a Claude, go up from each Claude through its parents to the terminal's own process. Keep the entries with `entrypoint` `cli`, and use the oldest: `claude -p` in the same terminal has the same ID. After `/clear`, former sessions are nested in the same file, so read only the top level.
 - **Transcripts:** `~/.claude/projects/*/<sessionId>.jsonl`, and `<sessionId>/subagents/agent-<id>.jsonl` beside it. They have one JSON object per line, and the last may be half written. After `/clear`, a running agent's transcript stays in the former session's folder until it ends.
-- **Agent metadata:** `agent-<id>.meta.json`, next to the agent's transcript, has `agentType`, `description`, `model`, `parentAgentId`, `finished`, `stoppedByUser` and `worktreeBranch`. An agent whose caller is missing goes under the main session.
+- **Agent metadata:** `agent-<id>.meta.json`, next to the agent's transcript, has `agentType`, `description`, `model`, `parentAgentId`, `finished`, `stoppedByUser` and `worktreeBranch`. When an agent ends without changing its worktree, Claude Code removes it and writes the file anew, with `worktreeCleanlyRemoved` instead of `worktreeBranch`. Remember the name while the panel is open. An agent whose caller is missing goes under the main session.
 - **Tokens:** one message takes several lines with the same `message.id`, so a plain sum is too high. Keep the last `message.usage` of each ID, then add them up by `message.model`.
 - **The last reply:** model, effort and context all come from the last `assistant` line with usage. Ignore the model `<synthetic>`. Effort is the line's own `effort`. Context is `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` + `output_tokens`.
 - **Compaction:** a `system` line with `subtype` `compact_boundary` clears the context until the next reply.
@@ -237,7 +237,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - Branches are checked every 5 seconds on macOS and every 30 on Windows, only for the main session and for working or quiet agents. After a refusal, or no answer twice in a row, the wait goes from 1 minute up to 5.
 - On Windows, a repo whose `.git` data is on another computer or a network drive than the working folder shows no branch. Nor does one whose `.git` leads there through a link.
 - On Windows, the first change after a pause shows at once. During constant work, changes show within about 6 seconds because of the rest after each run, and later on a slower PC: with runs of 3 seconds, within 12.
-- A finished agent keeps the last branch seen. Reopening the panel forgets it, except for the branch name of a worktree.
+- A finished agent keeps the last branch seen. Reopening the panel forgets it, except for the branch name of a worktree that is still there. If it was removed, the box says only "worktree".
 - Branch names are cut at 200 characters.
 - Plan limits change only after a reply, so they can look frozen in a long turn. With two accounts, the latest reply wins.
 

@@ -38,9 +38,10 @@ export function parseList(stdout) {
       const [sessionId, startedAt, entrypoint, status] = row;
       registry.push(row.length ? { sessionId, startedAt: startedAt ? Number(startedAt) : NaN, entrypoint, status } : null);
     } else if (kind === "A") {
-      const [path, type, task, model, parent, finished, stopped, worktree] = row;
+      const [path, type, task, model, parent, finished, stopped, worktree, removed] = row;
       rows.set(path, { type: decode(type) ?? "agent", task: decode(task) ?? "", parent: text(parent), model: decode(model), finished: finished === "true", stopped: stopped === "true",
-        worktree: branchName(decode(worktree)) });
+        // The branch of its own worktree, or true if Claude Code removed that, and its name with it.
+        worktree: branchName(decode(worktree)) ?? (removed === "true" ? true : null) });
     }
     const [, stamp, size, mtime, inode, path] = /^F ((\d+):(\d+):(\d+)) (.+)$/.exec(line) ?? [];
     if (!path) continue;
@@ -187,7 +188,10 @@ export class Collector {
     const dataOf = (id) => files.get(transcripts.get(id)?.path)?.data ?? EMPTY;
     const agents = [];
     for (const [id, { ms, fields }] of metas) {
-      if (fields) this.agents.set(id, { id, ...fields });
+      if (fields) {
+        const worktree = fields.worktree === true ? this.agents.get(id)?.worktree ?? true : fields.worktree;
+        this.agents.set(id, { id, ...fields, worktree });
+      }
       const agent = this.agents.get(id); // An empty or half-written file keeps what it said before.
       if (!agent) continue;
       const { odd, first, last, ...data } = dataOf(id);

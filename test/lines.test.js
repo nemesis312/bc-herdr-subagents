@@ -31,15 +31,15 @@ test("a session, with every field", async () => {
   main(lines(asked(1, "Go"), { ...said("msg_1", 2, usage(10, 1, 2, 3), tool("Agent", {})), effort: "high" }, said("msg_2", 3, usage(4), undefined, "claude-b"), compacted(4)));
   meta("a1", { description: 'Say "hi" \\ ñ\n', model: "opus", finished: true, worktreeBranch: "fix/a" });
   transcript("a1", lines(asked(5, "Go"), said("msg_3", 6, usage(5), tool("Read", { file_path: '/x/a "b".md' }))) + '{"type":"assis');
-  meta("b2", { parentAgentId: "a1", stoppedByUser: true, finished: false });
+  meta("b2", { parentAgentId: "a1", stoppedByUser: true, finished: false, worktreeCleanlyRemoved: true });
   transcript("b2", lines(asked(7, "Go")), OLD); // Where /clear left it.
   write(`projects/${PROJECT}/${NEW}/subagents/agent-c3.meta.json`, '{"agentType":');
   const moved = `./${PROJECT}/${OLD}/subagents/agent-b2.jsonl`;
   await check([
     row("S", NEW, START, "cli", "busy"),
     "S",
-    row("A", `${AGENTS}a1.meta.json`, "Explore", "Say \u0001hi\u0001 \u0002 ñ\\n", "opus", "", "true", "", "fix/a"),
-    row("A", `${AGENTS}b2.meta.json`, "Explore", "Task b2", "", "a1", "false", "true", ""),
+    row("A", `${AGENTS}a1.meta.json`, "Explore", "Say \u0001hi\u0001 \u0002 ñ\\n", "opus", "", "true", "", "fix/a", ""),
+    row("A", `${AGENTS}b2.meta.json`, "Explore", "Task b2", "", "a1", "false", "true", "", "true"),
     ...[`${SESSION}.jsonl`, `${AGENTS}a1.meta.json`, `${AGENTS}a1.jsonl`, `${AGENTS}b2.meta.json`, `${AGENTS}c3.meta.json`, moved].map(listed),
     row("T", `${SESSION}.jsonl`, at(1), at(4), 0, "", "", "claude-b", "", "", 1),
     row("U", `${SESSION}.jsonl`, "claude-a", 10, 1, 2, 3),
@@ -57,7 +57,7 @@ test("a format that changed, and a transcript that can't be read", { skip: CANT_
   lock(transcript("a1", lines(asked(2, "Go"))));
   await check([
     row("S", NEW, START, "cli", "busy"),
-    row("A", `${AGENTS}a1.meta.json`, "Explore", "Task a1", "", "", "", "", ""),
+    row("A", `${AGENTS}a1.meta.json`, "Explore", "Task a1", "", "", "", "", "", ""),
     ...[`${SESSION}.jsonl`, `${AGENTS}a1.meta.json`, `${AGENTS}a1.jsonl`].map(listed),
     row("T", `${SESSION}.jsonl`, at(1), at(1), 1, "", "", "", "", "", 0),
     row("E", `${AGENTS}a1.jsonl`),

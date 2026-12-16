@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, parse } from "node:path";
 import test, { afterEach, beforeEach } from "node:test";
 import { Branches, branchName } from "../mods/subagents/branches.js";
 import { Collector } from "../mods/subagents/collect.js";
+import { buildTree } from "../mods/subagents/model.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
 import { BRANCH, LIST } from "../mods/subagents/script.js";
 import { CANT_LOCK, NAMES, lock, lookUp, unlock } from "./system.js";
@@ -342,7 +343,7 @@ function session() {
     const base = `./-p/${state.id}`, where = (id) => `./-p/${state.agents[id].in ?? state.id}/subagents/agent-${id}`;
     const rows = [`S\t${state.id}\t${state.startedAt}\tcli\tbusy`, `F 1:${state.now}:1 ${base}.jsonl`];
     for (const [id, agent] of Object.entries(state.agents)) {
-      rows.push(`A\t${base}/subagents/agent-${id}.meta.json\tExplore\tTask\t\t\t${agent.finished ?? ""}\t\t${agent.worktree ?? ""}`,
+      rows.push(`A\t${base}/subagents/agent-${id}.meta.json\tExplore\tTask\t\t\t${agent.finished ?? ""}\t\t${agent.worktree ?? ""}\t${agent.removed ?? ""}`,
         `F 1:${START / 1000}:2 ${base}/subagents/agent-${id}.meta.json`, `F 1:${START / 1000}:3 ${where(id)}.jsonl`);
     }
     return rows.join("\n");
@@ -421,6 +422,25 @@ test("reopening the panel forgets the branches of finished agents", async () => 
   state.agents.a1 = { finished: true };
   const { a1, b2, main } = await open()();
   assert.deepEqual([a1, b2, main], [null, "one", "one"]);
+});
+
+test("a worktree that is removed when its agent ends: the branch stays, and is forgotten on reopening", async () => {
+  const { state, open } = session(), collect = open();
+  const shown = ({ result }) => buildTree(result, state.now).children.map(({ branch, worktree }) => [branch, worktree]);
+  state.agents = { a1: { worktree: "worktree-a1" } };
+  assert.deepEqual(shown(await collect()), [["one", true]]);
+  // The folder goes first, so a lookup may find no branch before the agent has ended.
+  state.branch = "";
+  assert.deepEqual(shown(await collect()), [["worktree-a1", true]]);
+  state.agents.a1 = { finished: true, removed: true };
+  state.branch = "parent";
+  assert.deepEqual(shown(await collect()), [["worktree-a1", true]]);
+  assert.deepEqual(shown(await open()()), [[null, true]], "never the main session's");
+
+  Object.assign(state, { branch: "fix", agents: { b2: { worktree: "worktree-b2" } } });
+  await collect();
+  state.agents.b2 = { finished: true, removed: true };
+  assert.deepEqual(shown(await collect()), [["fix", true]], "the last one seen");
 });
 
 test("a lookup that hangs or fails doesn't affect the rest", async () => {

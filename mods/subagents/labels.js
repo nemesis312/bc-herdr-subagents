@@ -63,12 +63,13 @@ export function replyText(node) {
   return { start, end: start && context ? ` · ${context}` : context };
 }
 
-/** The same in the details row, after the model: effort, branch and context. The branch is a { name, worktree }. */
+/** The same in the details row, after the model: effort, branch and context. The branch is a { name, worktree }, where the
+ *  name is null if only the worktree is known. */
 export const replyFacts = (node) => [
   isWaiting(node) ? "Effort after the first reply" : node.effort && `Effort ${node.effort}`, branchOf(node), contextText(node.context),
 ].filter(Boolean);
 
-export const branchOf = ({ branch, worktree }) => (branch ? { name: branch, worktree } : null);
+export const branchOf = ({ branch, worktree }) => (branch || worktree ? { name: branch, worktree } : null);
 
 /** "Edit main.go", "Bash", or "bc-board: get_story" for a tool of an MCP server. */
 export const toolText = ({ name, file }) => [name.replace(/^mcp__(.+?)__/, "$1: "), file].filter(Boolean).join(" ");

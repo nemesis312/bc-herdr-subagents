@@ -338,6 +338,30 @@ test("text from meta.json keeps its escapes", async () => {
   assert.deepEqual([agent.task, agent.type, agent.finished], ['Fix "a\\b"\tñ {"finished":true} \u2028', "Explore", false]);
 });
 
+test("an agent whose worktree was removed still says it had one, and only while the panel is open which", async () => {
+  register(claude);
+  const worktrees = async (c) => Object.fromEntries((await c.collect("t1c")).agents.map(({ id, worktree }) => [id, worktree]));
+  // Claude Code writes the file anew when the agent ends without changes, and then the name isn't in it.
+  const removed = { finished: true, worktreeCleanlyRemoved: true };
+  meta("a1", { worktreePath: "/wt/a1", worktreeBranch: "worktree-a1" });
+  meta("b2", { worktreePath: "/wt/b2", worktreeBranch: "worktree-b2" });
+  meta("c3");
+  const c = collector();
+  assert.deepEqual(await worktrees(c), { a1: "worktree-a1", b2: "worktree-b2", c3: null });
+  meta("a1", removed);
+  meta("b2", { finished: true, worktreePath: "/wt/b2", worktreeBranch: "worktree-b2" });
+  meta("c3", { finished: true, worktreeCleanlyRemoved: false });
+  meta("d4", removed);
+  const after = { a1: "worktree-a1", b2: "worktree-b2", c3: null, d4: true };
+  for (let i = 0; i < 2; i++) assert.deepEqual(await worktrees(c), after);
+  assert.deepEqual(await worktrees(collector()), { ...after, a1: true }, "reopened");
+
+  // Another session in the same tab, with an agent of the same ID.
+  register(claude, { sessionId: SIDE });
+  meta("a1", removed, SIDE);
+  assert.deepEqual(await worktrees(c), { a1: true });
+});
+
 test("nothing else leaves the shell", async () => {
   register(claude, { cwd: `/${SECRET}`, name: SECRET, messagingSocketPath: `/tmp/${SECRET}`, formerNames: [{ sessionId: OLD, name: SECRET, status: SECRET }], peerFeatures: [SECRET] });
   main(lines(asked(1, `prompt ${SECRET}`), said("msg_1", 2, usage(1), [{ type: "text", text: SECRET }, ...tool("Bash", { command: `curl -H ${SECRET}`, description: SECRET })]), asked(3, "ok", { toolUseResult: { stdout: SECRET } })));

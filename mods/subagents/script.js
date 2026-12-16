@@ -96,7 +96,7 @@ END {
 const METAS = SCAN + String.raw`
 function flush() {
   if (path != "" && scan(text))
-    printf "A\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", path, top["agentType"], top["description"], top["model"], top["parentAgentId"], plain["finished"], plain["stoppedByUser"], top["worktreeBranch"]
+    printf "A\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", path, top["agentType"], top["description"], top["model"], top["parentAgentId"], plain["finished"], plain["stoppedByUser"], top["worktreeBranch"], plain["worktreeCleanlyRemoved"]
   text = ""
 }
 FNR == 1 { flush(); path = FILENAME }
@@ -105,7 +105,7 @@ END { flush() }`;
 
 /** Arguments: home, terminal id, and the session id seen last time, or "". Prints:
  *    S <tab> session id, start, entrypoint, status    for each Claude process in that terminal. Only "S" if its file is incomplete
- *    A <tab> path, type, task, model, parent, finished, stopped, worktree branch    for each complete meta.json of the session
+ *    A <tab> path, type, task, model, parent, finished, stopped, worktree branch, worktree removed    for each complete meta.json of the session
  *    F size:mtime:inode path                          for the session's files */
 export const LIST = SETUP + String.raw`
 cd sessions || exit 3

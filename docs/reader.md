@@ -143,7 +143,7 @@ UTF-8 without a byte order mark. Every line ends with a line feed alone (`\n`): 
 
 ```
 S  session ID, start, entrypoint, status
-A  path, type, task, model, parent, finished, stopped, worktree branch
+A  path, type, task, model, parent, finished, stopped, worktree branch, worktree removed
 F size:mtime:identity path
 T  path, first, last, odd, tool, file, model, effort, context, compacted
 U  path, model, output, input, cache read, cache creation
@@ -156,7 +156,7 @@ I
 
 **S**: one for each Claude process in the terminal, from `sessions/<pid>.json`. If one is enough to know the session, the others may be missing. `start` is `startedAt`, in milliseconds since 1970. An `S` alone means that the file is incomplete or isn't a JSON object.
 
-**A**: one for each complete `agent-*.meta.json` of the session, or only for those that changed if the reader remembers the rest. The fields are `agentType`, `description`, `model`, `parentAgentId`, `finished`, `stoppedByUser` and `worktreeBranch`. `finished` and `stopped` are `true`, `false` or empty. One that is empty or half-written has its `F` line but no `A`.
+**A**: one for each complete `agent-*.meta.json` of the session, or only for those that changed if the reader remembers the rest. The fields are `agentType`, `description`, `model`, `parentAgentId`, `finished`, `stoppedByUser`, `worktreeBranch` and `worktreeCleanlyRemoved`. `finished`, `stopped` and the last one are `true`, `false` or empty. When an agent ends without changing its worktree, Claude Code removes it and writes the file anew, with the last field and without the branch. The collector keeps the name it saw before. One that is empty or half-written has its `F` line but no `A`.
 
 **F**: one for each of the session's files:
 
