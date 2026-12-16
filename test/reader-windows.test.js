@@ -603,6 +603,19 @@ test("real: what a run had no time for goes first in the next one, though a smal
   assert.equal((await c.collect("t1c")).agents[0].models["claude-a"].output, 30);
 });
 
+test("real: what a run had no time for goes first in the next one, though a smaller file was made at the same moment", real, async () => {
+  register(claude());
+  const files = [main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1)))), transcript("a1", lines(said("msg_3", 1, usage(2))))];
+  meta("a1");
+  execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "foreach ($file in $env:FILES.Split('|')) { [IO.File]::SetCreationTimeUtc($file, [DateTime]::new(2026, 1, 1)) }"], { env: { ...process.env, FILES: files.join("|") } });
+  assert.equal(markOf(files[0]), markOf(files[1]));
+  const c = collector({ exec: (command, args, options) => exec(command, args.map((arg, i) => (args[i - 1] === "-Budget" ? "1" : arg)), options) });
+  assert.deepEqual(await c.collect("t1c"), { state: "loading" });
+  transcript("a1", lines(said("msg_3", 1, usage(30))));
+  assert.equal((await c.collect("t1c")).state, "ok");
+  assert.deepEqual(calls.slice(2), ["list", [`./${PROJECT}/${NEW}.jsonl`]]);
+});
+
 // --- Branches, in the run that reads everything else.
 
 const repo = (path, branch) => { mkdirSync(join(home, path, ".git"), { recursive: true }); writeFileSync(join(home, path, ".git/HEAD"), `ref: refs/heads/${branch}\n`); return join(home, path); };
