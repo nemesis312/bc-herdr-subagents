@@ -24,6 +24,15 @@ export async function startTerminal(count) {
   const stop = () => { try { execFileSync("taskkill", ["/T", "/F", "/PID", child.pid], { stdio: "ignore" }); } catch { /* It had ended. */ } };
   return { pid: child.pid, children: JSON.parse(text).map((pid) => ({ pid })), stop };
 }
+/** A terminal with a second shell inside its own, and a Claude in that one. */
+export async function startShell() {
+  const code = `const { spawn } = require("node:child_process");
+spawn(process.execPath, ["-e", ${JSON.stringify(TERMINAL)}, "1"], { stdio: ["ignore", "pipe", "ignore"] }).once("spawn", function () { const shell = this.pid; this.stdout.once("data", (text) => console.log(JSON.stringify([shell, ...JSON.parse(text)]))); });
+${STAY}`;
+  const child = spawn(process.execPath, ["-e", code], { stdio: ["ignore", "pipe", "ignore"] });
+  const [text] = await once(child.stdout, "data"), [shell, inner] = JSON.parse(text);
+  return { pid: child.pid, shell, claude: { pid: inner }, stop: () => { try { execFileSync("taskkill", ["/T", "/F", "/PID", child.pid], { stdio: "ignore" }); } catch { /* It had ended. */ } } };
+}
 /** For a test file that needs them: `claude` and `print` in terminal t1c, and `other` in t2. Says when they are `ready`. */
 export function startClaudes(ready = () => {}) {
   before(async () => {

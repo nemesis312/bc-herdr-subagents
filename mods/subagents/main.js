@@ -2,7 +2,7 @@
 // only opens or closes that pane.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, exec, focused, home, panes, props, readTextFile, run, setShared, settings, shared, theme, window } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, panes, props, readTextFile, run, setShared, settings, shared, terminals, theme, watchFolder, window } from "herdr";
 import { usageBars } from "./bars.js";
 import { chart, details } from "./chart.js";
 import { Collector } from "./collect.js";
@@ -13,11 +13,13 @@ import { buildTree, foldTree, usageByModel } from "./model.js";
 import { place, scrollsWhole } from "./place.js";
 import { plan } from "./plan.js";
 import { MacReader } from "./reader-mac.js";
+import { WindowsReader } from "./reader-windows.js";
 import { readSections } from "./sections.js";
 import { Sessions } from "./session.js";
 import { settingsButton, settingsList } from "./settings.js";
 import { findClaude, findTab, toggleSteps } from "./tabs.js";
 import { usage } from "./usage.js";
+import { Pace, Watch, processesOf, systemOf } from "./watch.js";
 
 const REFRESH_MS = 2000;
 const SECTIONS = "subagents.sections"; // Where Herdr keeps them, for every panel.
@@ -25,6 +27,14 @@ const SECTIONS = "subagents.sections"; // Where Herdr keeps them, for every pane
 // Also true when the clock has gone back: the time would otherwise stay in the future, and nothing would be read until then.
 const isDue = (at) => Math.abs(Date.now() - at) >= REFRESH_MS;
 const flat = (node) => [node, ...node.children.flatMap(flat)];
+/** What reads a terminal's session, or "wsl" if Herdr works there. On Windows it's a Pace, which also says when to read. */
+function newCollector(terminal) {
+  const system = systemOf(window(), settings());
+  if (system === "wsl") return system;
+  if (!system) return new Collector({ reader: new MacReader({ exec, home: home() }) });
+  const processes = () => processesOf(terminal, terminals());
+  return new Pace({ processes, collector: new Collector({ reader: new WindowsReader({ exec, home: home(), script: `${appHome()}/mods/subagents/reader.ps1`, pids: processes }) }) });
+}
 const modelOf = (id) => (id ? modelLabel(id) : { name: "Model not known yet", family: null });
 
 export default class Subagents extends View {
@@ -37,7 +47,10 @@ export default class Subagents extends View {
       return;
     }
     this.tab = tab;
-    this.sessions = new Sessions(() => new Collector({ reader: new MacReader({ exec, home: home() }) }));
+    this.sessions = new Sessions(newCollector);
+    // Only followed on Windows, for the sessions read there.
+    this.watch = new Watch({ watch: watchFolder, folders: { sessions: `${home()}/.claude/sessions`, projects: `${home()}/.claude/projects` },
+      paces: () => [...this.sessions.all.values()].map(({ collector }) => collector).filter((each) => each instanceof Pace) });
     this.terminal = null; // Nothing looked up yet. Without a Claude it becomes undefined.
     this.session = { message: "Loading…", open: new Set() };
     this.limits = { at: 0, reading: false, text: undefined, copied: null }; // `text` is what limits() takes, `copied` the last click on Copy.
@@ -51,7 +64,7 @@ export default class Subagents extends View {
 
   refresh(cx) {
     const all = panes(), tab = findTab(this.tab, all);
-    if (window()?.visible === false || (tab && focused()?.tab !== tab)) return;
+    if (window()?.visible === false || (tab && focused()?.tab !== tab)) return this.watch.stop();
     this.readLimits(cx);
     // With the keyboard on this panel, it's still the last Claude shown.
     const pane = findClaude(tab, all, this.terminal), terminal = pane?.terminal;
@@ -64,14 +77,30 @@ export default class Subagents extends View {
       this.update(cx);
     }
     const { session } = this;
-    if (!session.collector || !isDue(session.readAt)) return;
-    session.readAt = Date.now();
+    if (!this.isTime(session, cx)) return;
     cx.spawn(async (cx) => {
       const result = await session.collector.collect(terminal);
-      if (!result) return; // Nothing new.
+      if (!result || this.closed) return; // Nothing new.
       session.take(result);
       if (session === this.session) this.update(cx);
     });
+  }
+
+  /** Whether to read a session now: every 2 seconds, or on Windows when something changed. */
+  isTime(session, cx) {
+    const { collector } = session, due = isDue(session.readAt);
+    if (due) session.readAt = Date.now();
+    if (!(collector instanceof Pace)) {
+      this.watch.stop();
+      return Boolean(collector) && due;
+    }
+    if (due) this.update(cx); // The time alone changes what it says, with nothing read.
+    return this.watch.isDue(collector, (job) => cx.spawn(job));
+  }
+
+  close() {
+    this.closed = true;
+    this.watch?.stop(); // An overlay has none.
   }
 
   /** Needs no session. The time alone changes what the section says, so it may redraw when the file is the same. */
@@ -106,11 +135,11 @@ export default class Subagents extends View {
   /** Works out what the panel draws. True when that changed. */
   look() {
     if (!this.size) return false;
-    const { data, message } = this.session, { zoom } = settings();
+    const { data, message, problem } = this.session, { zoom } = settings();
     const width = this.size.width / zoom, height = this.size.height / zoom;
     const sections = readSections(shared(SECTIONS)), isOn = (id) => sections.some((each) => each.id === id && each.on);
     // Sections that are off are left out, so they never cause a redraw.
-    const agents = isOn("agents") ? (data ? this.describe(data) : { message }) : null;
+    const agents = isOn("agents") ? (data ? this.describe(data) : { message, problem }) : null;
     // Without a chart it always scrolls, which says nothing about the room for one.
     const was = Boolean(this.view?.agents?.tree) && this.view.whole;
     const view = {

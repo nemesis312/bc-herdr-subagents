@@ -3,10 +3,10 @@
 import { branchName } from "./branches.js";
 import { statusOf } from "./model.js";
 
-const RUN_MS = 10000;
+export const RUN_MS = 10000;
 const EXEC_MS = RUN_MS - 500; // A script that hangs fails before its run is dropped, so the failure counts.
 const FAILURES = 3; // In a row, before a good result is given up.
-const BIG = 20e6, BIG_MS = 10000; // Reading a big transcript again on every refresh would keep a core busy.
+export const BIG = 20e6, BIG_MS = 10000; // Reading a big transcript again on every refresh would keep a core busy.
 const TERMINAL = /^t[0-9a-z]+$/;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TRANSCRIPT = /^\.\/[^/]+\/(?:[0-9a-f-]{36}|[0-9a-f-]{36}\/subagents\/agent-([0-9a-f]+))\.jsonl$/;
@@ -90,6 +90,8 @@ export class Collector {
     this.failures = 0;
     this.files = new Map(); // path -> { stamp, size, inode, at, data, failures }
     this.agents = new Map(); // id -> the fields used from its meta.json
+    /** What the last run left unread: whether something failed, and from when on a big transcript can be read again. */
+    this.left = { failed: false, big: null };
   }
 
   /** Null when there is nothing new to say: not visible, a run is still going, or this run was dropped. The same
@@ -120,8 +122,10 @@ export class Collector {
     const at = this.now(), { branches } = this.reader;
     const known = new Map([...this.files].map(([path, { stamp, size, inode, at: before }]) => [path, { stamp, size, inode, recent: Math.abs(at - before) < BIG_MS }]));
     const timeLeft = () => Math.min(EXEC_MS, Math.max(1, this.run.started + EXEC_MS - this.now())); // The clock may have gone back.
+    this.left = { failed: true, big: null };
     const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft });
     const { session, metas, transcripts, fresh, failed, incomplete } = seen;
+    if (session === undefined) this.left.failed = false;
     if (!session) return { state: session === null ? "unreadable" : "none" };
     if (session.id !== this.session) {
       this.session = session.id;
@@ -141,6 +145,9 @@ export class Collector {
       if (file) files.set(path, file);
     }
     this.files = files;
+    const unread = [...transcripts.values()].filter(({ path, stamp }) => files.get(path)?.stamp !== stamp);
+    const waiting = unread.filter(({ path }) => !tried.has(path)).map(({ path }) => files.get(path).at + BIG_MS);
+    this.left = { failed: Boolean(incomplete) || unread.length > waiting.length || [...metas.values()].some(({ fields }) => !fields), big: waiting.length ? Math.min(...waiting) : null };
     // What was read is kept above, so the next run only has to read the rest.
     if (incomplete || failed.some((path) => !files.has(path))) return { state: "unreadable" };
     if ([...files.values()].some((file) => file.failures >= FAILURES)) {

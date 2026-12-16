@@ -30,12 +30,23 @@ export const PathBuilder = { stroke: div };
 globalThis.window = { paint_path: div };
 
 // herdr
-let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront;
+let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, wsl, runs, watches;
 const open = new Set(); // The panels on screen.
 const redrawAll = () => { for (const panel of open) panel.dirty = true; };
 export const checking = () => false, closeOverlay = () => {}, run = () => {}, home = () => "/home/me", props = () => ({ tab: "s1" });
-export const exec = () => assert.fail("nothing runs a command here");
-export const focused = () => ({ tab: tabInFront }), window = () => ({ visible }), settings = () => ({ zoom });
+const onWindows = (what) => assert.ok(system === "windows" && !wsl, `${what} is only for Windows without WSL`);
+/** Nothing runs here unless a test says what it gives. */
+export const exec = (command, args) => { onWindows("a run"); return new Promise((done) => runs.push({ command, args, done })); };
+export const terminals = () => { onWindows("terminals()"); return [{ address: "t1", pid: 10, foreground: { pid: 12 } }]; };
+export const appHome = () => "C:\\Users\\me\\.config\\herdr-app";
+export const watchFolder = (path) => {
+  onWindows("watching");
+  let end;
+  const watch = Object.assign(new Promise((done) => { end = done; }), { path, changed: (...paths) => { watches.delete(watch); end(paths); }, cancel: () => { watches.delete(watch); end([]); } });
+  watches.add(watch);
+  return watch;
+};
+export const focused = () => ({ tab: tabInFront }), window = () => ({ visible, platform: system }), settings = () => ({ zoom, wsl });
 export const panes = () => (claude ? [{ tab: "s1", app: "claude-code", terminal: "t1", title: "✳ Add export", focused: true }] : []);
 export const theme = () => new Proxy({}, { get: (_, color) => color });
 export const shared = (key) => saved[key];
@@ -66,7 +77,7 @@ class Panel {
       timer: { every: (_ms, job) => this.timers.push(job), after: (_ms, job) => this.later.push(job) } };
     this.view = new Subagents();
     this.view.init({}, this.cx);
-    if (claude) this.view.session.collector = { collect: async () => { this.collects++; return this.data; } };
+    if (claude && system === "macos") this.view.session.collector = { collect: async () => { this.collects++; return this.data; } };
     open.add(this);
   }
 
@@ -94,6 +105,19 @@ class Panel {
     for (const job of this.timers) job(this.cx);
     for (const job of this.jobs.splice(0)) await job(this.cx);
     return this;
+  }
+
+  /** Lets time pass without waiting for what is still going on, such as a run. */
+  async pass(ms) {
+    const start = () => { for (const job of this.jobs.splice(0)) job(this.cx); };
+    start(); // Those from init().
+    for (const end = now + ms; now < end;) {
+      now += 500;
+      for (const job of this.timers) job(this.cx);
+      start();
+      await new Promise((done) => setImmediate(done));
+    }
+    return this.draw();
   }
 
   click(id) {
@@ -125,6 +149,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
   });
   beforeEach(() => {
     [saved, zoom, claude, now, limitsFile, reads, visible, tabInFront] = [{}, 1, true, START, null, [], true, "s1"];
+    [system, wsl, runs, watches] = ["macos", undefined, [], new Set()];
     open.clear();
   });
 
@@ -389,5 +414,97 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     assert.deepEqual(["settings", "down-agents", "switch-agents"].map(heard), [["button", "Panel settings"], ["button", "Move Agents down"], ["switch", "Agents: on"]]);
     one.click("switch-agents");
     assert.deepEqual(heard("switch-agents"), ["switch", "Agents: off"]);
+  });
+
+  // --- On Windows, where a run is PowerShell.
+
+  const UUID = "11111111-1111-4111-8111-111111111111", TRANSCRIPT = `./-p/${UUID}.jsonl`, AGENT = `./-p/${UUID}/subagents/agent-a1`;
+  const iso = (ms) => new Date(ms).toISOString();
+  const said = (path) => `F 9:${START / 1000}:1 ${path}\nT\t${path}\t${iso(START - 90e3)}\t${iso(START)}\t0\t\t\tclaude-a\thigh\t5\t0\nU\t${path}\tclaude-a\t7\t0\t0\t0\nB\t${path}\t0\tmain\n`;
+  const OUTPUT = `S\t${UUID}\t${START - 100e3}\tcli\tidle\n${said(TRANSCRIPT)}${said(`${AGENT}.jsonl`)}F 9:${START / 1000}:1 ${AGENT}.meta.json\nA\t${AGENT}.meta.json\tExplore\tLook around\t\t\t\t\t\n`;
+  const answer = (stdout, code = 0) => runs.at(-1).done({ code, stdout, stderr: "" });
+  const onWindows = async () => { system = "windows"; const one = await new Panel().draw().pass(500); return one; };
+
+  test("Windows: it runs the mod's script for this terminal, and watches Claude Code's two folders", async () => {
+    const one = await onWindows();
+    const [{ command, args }] = runs;
+    assert.match(command, /powershell\.exe$/);
+    assert.deepEqual(args.slice(args.indexOf("-File"), -2), ["-File", "C:\\Users\\me\\.config\\herdr-app/mods/subagents/reader.ps1", "-UserHome", "/home/me", "-Foreground", "12", "-Terminal", "10"]);
+    assert.deepEqual([...watches].map(({ path }) => path), ["/home/me/.claude/sessions", "/home/me/.claude/projects"]);
+    answer(OUTPUT);
+    await one.pass(500);
+    assert.ok(has(one, "Look around"));
+    await one.pass(10000);
+    assert.equal(runs.length, 1);
+    [...watches][1].changed(`\\\\?\\C:\\Users\\me\\.claude\\projects\\-p\\${UUID}.jsonl`);
+    await one.pass(1000);
+    assert.equal(runs.length, 2, "a change");
+  });
+
+  test("Windows: times and quiet move on with nothing running, also with Plan limits off", async () => {
+    for (const on of [true, false]) {
+      [now, runs] = [START, []];
+      saved["subagents.sections"] = ["agents", "limits", "usage"].map((id) => ({ id, on: id !== "limits" || on }));
+      const one = await onWindows();
+      answer(OUTPUT);
+      await one.pass(1000);
+      const seen = [], status = () => { const now = text(one.root).match(/(Working|Quiet)( for)? \d+m/)?.[0]; if (now && now !== seen.at(-1)) seen.push(now); };
+      for (let i = 0; i < 14; i++) { await one.pass(30000); status(); } // No run gives an answer any more.
+      assert.deepEqual([seen.some((each) => /^Working 5m/.test(each)), seen.some((each) => /^Quiet/.test(each))], [true, true], seen.join(", "));
+      assert.ok(runs.every(({ command }) => /powershell/.test(command)) && runs.length > 1, "those that started had no answer");
+      one.view.close(one.cx);
+    }
+  });
+
+  test("Windows: with WSL nothing is run or watched, and the panel knows why", async () => {
+    wsl = "Ubuntu";
+    const one = await onWindows();
+    await one.pass(120000);
+    assert.deepEqual([runs.length, watches.size, one.view.view.agents.problem], [0, 0, "wsl"]);
+    assert.ok(has(one, "Can't read this session."));
+  });
+
+  test("Windows: why the script can't run reaches what is drawn", async () => {
+    for (const problem of ["forbidden", "marked", "failed"]) {
+      runs = [];
+      const one = await onWindows();
+      answer("", 1);
+      await one.pass(500);
+      answer(`${problem}\r\n`);
+      await one.pass(500);
+      assert.deepEqual([runs.length, one.view.view.agents.problem], [2, problem]);
+      await one.pass(3000);
+      answer(OUTPUT);
+      await one.pass(2000);
+      assert.equal(one.view.session.problem, null);
+      assert.ok(has(one, "Look around"), "it works again");
+      one.view.close(one.cx);
+    }
+  });
+
+  test("Windows: hidden, in another tab, without Claude or closed, nothing is watched", async () => {
+    const one = await onWindows();
+    answer(OUTPUT);
+    await one.pass(2000);
+    for (const [why, hide, show] of [["hidden", () => { visible = false; }, () => { visible = true; }], ["another tab", () => { tabInFront = "s2"; }, () => { tabInFront = "s1"; }], ["no Claude", () => { claude = false; }, () => { claude = true; }]]) {
+      assert.equal(watches.size, 2);
+      hide();
+      runs = [];
+      await one.pass(120000);
+      assert.deepEqual([watches.size, runs.length], [0, 0], why);
+      show();
+      await one.pass(500);
+      assert.deepEqual([watches.size, runs.length], [2, 1], `${why}, and back`);
+      answer(OUTPUT);
+      await one.pass(2000);
+    }
+    [...watches][0].changed("C:\\Users\\me\\.claude\\sessions\\12.json");
+    await one.pass(1000);
+    const key = one.view.key;
+    one.view.close(one.cx);
+    assert.equal(watches.size, 0, "closed");
+    answer(OUTPUT.replace("Look around", "Too late"));
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual([one.view.key, one.dirty, one.view.session.data.agents[0].task], [key, false, "Look around"], "what its last run says is dropped");
   });
 });
