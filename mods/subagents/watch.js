@@ -3,7 +3,9 @@
 import { BIG, BIG_MS, RUN_MS } from "./collect.js";
 import { statusOf } from "./model.js";
 
-const REST = 2, LEAST_REST_MS = 1000; // After a run, it rests twice what the run took, and at least this.
+const REST = 2, LEAST_REST_MS = 5000; // After a run, it rests twice what the run took, and at least this.
+const SHORT_REST_MS = 1000; // At least this instead, while the person waits for something to appear.
+const HURRY_AGAIN_MS = 30000; // Claude's own file and the process in front may change often, and then they can't hurry it.
 const CHECK_MS = 60000; // In case a change was missed.
 const BRANCHES_MS = 30000;
 const TRIES = 3; // Runs that fail in a row, before only a change or the slow check starts another.
@@ -28,7 +30,9 @@ export class Pace {
     this.wanted = 0; // From when on there is something to read, or null if nothing changed.
     this.run = null;
     this.started = this.ended = this.asked = -Infinity; // `asked` is the last run that had branches to look up.
-    this.rest = 0;
+    this.took = 0; // How long the last run took.
+    this.soon = false; // Whether the next run may start after the short rest.
+    this.hurried = -Infinity;
     this.failures = 0;
     this.claude = null; // The process in front, once it's known to be a Claude.
   }
@@ -48,6 +52,18 @@ export class Pace {
     return this.collector.withBranches();
   }
 
+  /** How long to rest after the last run. */
+  get rest() {
+    return Math.max(this.soon ? SHORT_REST_MS : LEAST_REST_MS, REST * this.took);
+  }
+
+  /** There may be another session to show. */
+  hurry() {
+    if (!this.passed(this.hurried, HURRY_AGAIN_MS)) return;
+    this.hurried = this.now();
+    this.soon = true;
+  }
+
   want(at) {
     this.wanted = this.wanted === null ? at : Math.min(this.wanted, at);
   }
@@ -55,6 +71,7 @@ export class Pace {
   /** Something may have changed while nothing was watching. */
   missed() {
     this.failures = Math.min(this.failures, TRIES - 1); // One more try, also if this PC didn't let the script run.
+    this.soon = true;
     this.want(this.now());
   }
 
@@ -64,7 +81,9 @@ export class Pace {
     for (const path of paths) {
       const names = path.split(/[\\/]/), name = names.at(-1);
       // Herdr gives the folder itself when there were too many changes to list.
-      if (name === folder || (folder === "sessions" ? this.isRegistry(name) : this.isOurs(names))) this.want(this.readable(name));
+      if (name !== folder && !(folder === "sessions" ? this.isRegistry(name) : this.isOurs(names))) continue;
+      this.want(this.readable(name));
+      if (folder === "sessions") this.hurry(); // After /clear.
     }
   }
 
@@ -108,6 +127,7 @@ export class Pace {
 
   /** Whether to run now. */
   due() {
+    if (this.before && this.inFront !== this.before) this.hurry();
     if (this.run ? !this.passed(this.started, RUN_MS) : !this.passed(this.ended, this.rest)) return false;
     if (this.overdue) return true;
     // When this PC doesn't let the script run, a change in Claude's files doesn't help.
@@ -122,6 +142,7 @@ export class Pace {
     const run = (this.run = {});
     this.started = this.now();
     this.before = this.inFront;
+    this.soon = false;
     this.wanted = null; // What changes from now on may come too late for this run.
     if (this.collector.reader.branches.due().length) this.asked = this.started;
     const result = await this.collector.collect(terminal);
@@ -129,11 +150,13 @@ export class Pace {
     this.run = null;
     this.ended = this.now();
     // The PC may have slept in the middle of the run.
-    this.rest = Math.max(LEAST_REST_MS, REST * Math.min(Math.abs(this.ended - this.started), RUN_MS));
+    this.took = Math.min(Math.abs(this.ended - this.started), RUN_MS);
     const { failed, more, big } = this.collector.left;
     this.failures = failed || !result ? this.failures + 1 : 0;
     if (big) this.want(big);
-    if (more || (this.failures > 0 && this.failures < TRIES)) this.want(this.ended);
+    const again = more || (this.failures > 0 && this.failures < TRIES);
+    if (again) this.want(this.ended);
+    if (again || result?.state === "none") this.soon = true;
     return result;
   }
 }
@@ -153,6 +176,8 @@ export class Watch {
 
   /** Call it often while the panel can be seen. True if the terminal it shows must be read now. `spawn` runs a job apart. */
   isDue(pace, spawn) {
+    if (this.pace !== pace) pace.soon = true; // Another Claude of the same tab, whose last run may be from a moment ago.
+    this.pace = pace;
     this.follow(spawn);
     if (!pace.due()) return false;
     // A watch can die without a word, as when its folder is deleted. The next call starts new ones, and then reads.

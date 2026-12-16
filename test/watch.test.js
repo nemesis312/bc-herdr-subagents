@@ -20,6 +20,7 @@ if (WINDOWS) startClaudes();
 const settled = () => new Promise((done) => setImmediate(done));
 const STEP = 50, TICK = 500, BATCH = 150; // The panel's timer, and how long Herdr gathers changes.
 const SECOND = 1000, MINUTE = 60 * SECOND;
+const PAUSE = 6 * SECOND; // After it, the next change shows at once.
 const FOLDERS = { sessions: "C:\\Users\\me/.claude/sessions", projects: "C:\\Users\\me/.claude/projects" };
 const AGENT = (session, id) => `./-p/${session}/subagents/agent-${id}`;
 
@@ -150,8 +151,8 @@ test("with Claude idle, one run a minute", async () => {
   assert.equal(pc.checks, 1, "whether scripts are allowed is asked only once");
 });
 
-test("a change shows within 3 s on a PC like the one measured, and a slow one rests twice what a run takes", async () => {
-  for (const [took, most] of [[150, 3], [400, 3], [490, 3], [900, 5], [3000, 13]]) {
+test("during constant work a change shows within 7 s on a PC like the one measured, and a slow one rests twice what a run takes", async () => {
+  for (const [took, most] of [[150, 6.5], [400, 6.5], [490, 7], [900, 7.5], [3000, 13]]) {
     const pc = await quiet({ took }), saved = new Map();
     const save = (now) => { pc.save(MAIN); saved.set(pc.files.get(MAIN).version, now); };
     await pc.pass(MINUTE, (now) => { if (now % 100 === 0) save(now); }); // 10 times a second.
@@ -159,8 +160,97 @@ test("a change shows within 3 s on a PC like the one measured, and a slow one re
     const waits = [...saved].map(([version, at]) => pc.seen(version) - at);
     assert.ok(Math.max(...waits) <= most * SECOND, `${took} ms a run: ${Math.max(...waits)} ms`);
     assert.equal(pc.version, pc.files.get(MAIN).version, "the last one too");
-    for (const [i, run] of pc.runs.entries()) if (i) assert.ok(run.at - pc.runs[i - 1].ended >= Math.max(1000, 2 * took), `${took} ms a run: it rested`);
+    for (const [i, run] of pc.runs.entries()) if (i) assert.ok(run.at - pc.runs[i - 1].ended >= Math.max(5000, 2 * took), `${took} ms a run: it rested`);
   }
+});
+
+test("the first change after a pause shows at once", async () => {
+  for (const [took, most] of [[400, 1200], [900, 1700]]) {
+    const pc = await quiet({ took });
+    for (let n = 0; n < 5; n++) {
+      await pc.pass(6 * SECOND + 250 * n);
+      const at = pc.now;
+      pc.save(MAIN);
+      await pc.pass(3 * SECOND);
+      assert.ok(pc.seen(pc.files.get(MAIN).version) - at <= most, `${took} ms a run: ${pc.seen(pc.files.get(MAIN).version) - at} ms`);
+    }
+  }
+});
+
+test("constant work doesn't fill Windows' log in less than an hour and a half, whatever Claude writes in sessions", async () => {
+  const STARTS = 15 * 2 ** 20 / 12000; // What fits in the log, from what log.js measures.
+  for (const [took, noisy, least] of [[400, false, 1.9], [900, false, 2], [400, true, 1.5]]) {
+    const pc = await quiet({ took }), { length } = await pc.runsIn(10 * MINUTE, (now) => {
+      if (now % 100 === 0) pc.save(MAIN);
+      if (noisy && now % 500 === 0) pc.register();
+      if (noisy && now % 700 === 0) pc.terminals = [{ address: "t1", pid: 10, foreground: { pid: pc.terminals[0].foreground.pid === 12 ? 14 : 12 } }];
+    });
+    const hours = STARTS / (length * 6);
+    assert.ok(hours >= least, `${length} starts in 10 minutes fill it in ${hours.toFixed(2)} hours`);
+  }
+});
+
+test("what the person is waiting for doesn't wait for the long rest", async () => {
+  /** A PC whose last run ended a moment ago, for a change that came after a pause. */
+  const busy = async () => { const pc = await quiet(); await pc.pass(40 * SECOND); pc.save(MAIN); await pc.pass(1200); assert.equal(pc.version, 2); return pc; };
+  const soon = async (pc, isShown, why) => { await pc.pass(2500); assert.ok(isShown(), why); };
+
+  let pc = await busy();
+  pc.save(MAIN);
+  await pc.pass(2500);
+  assert.equal(pc.version, 2, "any other change does wait");
+
+  pc = await busy();
+  pc.session = OLD;
+  pc.save(`./-p/${OLD}.jsonl`);
+  pc.register();
+  await soon(pc, () => pc.last.session.id === OLD, "after /clear");
+
+  pc = await busy();
+  pc.terminals = [{ address: "t1", pid: 10, foreground: { pid: 14 } }];
+  pc.session = OLD;
+  pc.save(`./-p/${OLD}.jsonl`);
+  await soon(pc, () => pc.last.session.id === OLD, "a new Claude in front");
+
+  pc = await busy();
+  pc.visible = false;
+  await pc.pass(500);
+  pc.save(MAIN);
+  pc.visible = true;
+  await soon(pc, () => pc.version === 3, "the tab is shown again");
+
+  pc = await busy();
+  const other = new Pace({ collector: new Collector({ reader: pc.reader, now: () => pc.now }), processes: () => processesOf("t2", pc.terminals), now: () => pc.now });
+  pc.watch.isDue(other, (job) => job()); // Another Claude in the same tab, for a moment.
+  pc.save(MAIN);
+  await soon(pc, () => pc.version === 3, "back to the first Claude of the tab");
+
+  pc = new Pc({ status: "idle" }); // Claude has only just started, and its file isn't there yet.
+  const { print } = pc;
+  pc.print = () => "";
+  await pc.pass(SECOND);
+  assert.equal(pc.last.state, "none");
+  pc.print = print;
+  pc.register();
+  await soon(pc, () => pc.last.state === "empty", "Claude's file appears after the panel");
+
+  pc = await busy();
+  pc.fails = () => ({ code: 1, stdout: "", stderr: "" });
+  pc.visible = false;
+  await pc.pass(500);
+  pc.visible = true;
+  await pc.pass(1000);
+  pc.fails = null;
+  pc.save(MAIN);
+  await soon(pc, () => pc.version === 3, "a run that failed is tried again");
+});
+
+test("a session that nobody can read doesn't start more runs than one that can", async () => {
+  const pc = await quiet(), { print } = pc;
+  pc.print = () => print.call(pc).replace(/^(T(\t[^\t]*){3}\t)0/gm, "$11");
+  await pc.pass(MINUTE, (now) => { if (now % 100 === 0) pc.save(MAIN); });
+  assert.equal(pc.last.state, "unreadable");
+  assert.ok((await pc.runsIn(MINUTE, (now) => { if (now % 100 === 0) pc.save(MAIN); })).length <= 12, "in a minute");
 });
 
 test("one change is one run", async () => {
@@ -240,7 +330,7 @@ test("only this tab's changes run its reader", async () => {
   await none("another session", () => { pc.touch("projects", `-p/${OLD}.jsonl`); pc.touch("projects", `-p/${OLD}/subagents/agent-b1.jsonl`); pc.touch("projects", "-p"); });
   await none("the Claude of another tab", () => { pc.touch("sessions", "22.json"); pc.touch("sessions", "20.json"); });
   await none("what isn't a session", () => pc.touch("sessions", "notes.txt"));
-  const one = async (why, change) => { let done = false; assert.equal((await pc.runsIn(4 * SECOND, () => { if (!done) change(); done = true; })).length, 1, why); };
+  const one = async (why, change) => { await pc.pass(PAUSE); let done = false; assert.equal((await pc.runsIn(4 * SECOND, () => { if (!done) change(); done = true; })).length, 1, why); };
   await one("behind a second shell, or outside Herdr: only a run can tell", () => pc.touch("sessions", "77.json"));
   await one("another machine's terminals mean nothing here", () => pc.touch("sessions", "32.json"));
   await one("its own", () => pc.touch("sessions", "12.json"));
@@ -249,8 +339,7 @@ test("only this tab's changes run its reader", async () => {
   await one("too many changes to list, in projects", () => pc.touch("projects"));
   await one("the session's folder", () => pc.touch("projects", `-p/${NEW}/subagents`));
   await one("a path written the usual way", () => pc.news.push({ at: pc.now, watched: pc.watched.get(FOLDERS.projects), path: `C:/Users/me/.claude/projects/-p/${NEW}.jsonl` }));
-  pc.terminals = [{ address: "t1", pid: 10, foreground: { pid: 14 } }];
-  await one("another process in front", () => {});
+  await one("another process in front", () => { pc.terminals = [{ address: "t1", pid: 10, foreground: { pid: 14 } }]; });
   await one("which may have its Claude behind a shell", () => pc.touch("sessions", "77.json"));
 });
 
@@ -263,9 +352,11 @@ test("after /clear it shows the new session, and follows the agents that stay in
   pc.register();
   await pc.pass(3 * SECOND);
   assert.deepEqual([pc.last.session.id, pc.last.agents.length], [OLD, 1]);
+  await pc.pass(PAUSE);
   pc.save(`${AGENT(NEW, "a1")}.jsonl`);
   await pc.pass(3 * SECOND);
   assert.equal(pc.last.agents[0].models["claude-a"].output, 2, "its transcript is still where it was");
+  await pc.pass(PAUSE);
   pc.save(`./-p/${OLD}.jsonl`);
   await pc.pass(3 * SECOND);
   assert.equal(pc.version, 2);
@@ -285,6 +376,7 @@ test("folders that don't exist yet are found when they appear", async () => {
   pc.fails = null;
   await pc.pass(3 * SECOND);
   assert.equal(pc.last.state, "empty", "with no change after it");
+  await pc.pass(PAUSE);
   pc.save(MAIN);
   await pc.pass(3 * SECOND);
   assert.equal(pc.version, 2, "and they are watched");
@@ -296,6 +388,7 @@ test("a watch that ends, fails or never starts", async () => {
     end(how);
     const silent = why === "no word";
     await pc.pass(silent ? 62 * SECOND : 3 * SECOND); // Only the slow check can notice.
+    await pc.pass(PAUSE);
     pc.save(MAIN);
     await pc.pass(3 * SECOND);
     assert.equal(pc.version, pc.files.get(MAIN).version, why);
@@ -324,6 +417,7 @@ test("nothing is watched or run while it's hidden, and it reads again when it's 
   for (const [i, run] of pc.runs.entries()) if (i) assert.ok(run.at - pc.runs[i - 1].ended >= 1000, "they still rest");
   pc.visible = true;
   await pc.pass(3 * SECOND);
+  await pc.pass(PAUSE);
   pc.save(MAIN);
   await pc.pass(3 * SECOND);
   assert.equal(pc.version, pc.files.get(MAIN).version);
@@ -379,7 +473,7 @@ function addAgents(pc, count) {
 }
 const states = (pc) => [...new Set(pc.shown.map(({ result }) => result.state))];
 
-test("a first load too big for one run says it's loading, and goes on after the usual rest", async () => {
+test("a first load too big for one run says it's loading, and goes on after twice what a run takes", async () => {
   const pc = new Pc({ status: "idle", took: 1000 });
   addAgents(pc, 7);
   slow(pc, 1); // Eight transcripts, so eight runs.
@@ -564,7 +658,7 @@ test("real: one Claude tab, two, none, and after /clear", real, async (t) => {
     panels.push(two, none);
     await two.until(isOf(SIDE, 5), "two tabs, each with its own");
     await none.until(({ state }) => state === "none", "a tab without Claude");
-    await sleep(4000); // What is left of the changes above.
+    await sleep(8000); // What is left of the changes above.
     const runs = panels.map((panel) => panel.runs.length), started = Date.now();
     main(lines(said("msg_1", 1, usage(1)), said("msg_2", 2, usage(2))));
     await one.until(isOf(NEW, 3), "a change");
