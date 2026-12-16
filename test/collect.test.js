@@ -7,7 +7,7 @@ import test from "node:test";
 import { Collector, pickSession } from "../mods/subagents/collect.js";
 import { usageByModel } from "../mods/subagents/model.js";
 import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, at, calls, compacted, folder, home, keepsTheLastGood, lines, lookups, main, meta, outputs, register, reply, said, silent, tokens, tool, transcript, usage, write } from "./made-up.js";
-import { CANT_LOCK, HARD_FILE, Reader, TWO_REFRESHES, claude, exec, lock, other, print, startClaudes, unlock } from "./system.js";
+import { CANT_LOCK, HARD_FILE, Reader, TWO_REFRESHES, claude, exec, lock, onlyRuns, other, print, startClaudes, unlock } from "./system.js";
 
 startClaudes();
 const collector = ({ exec: run = exec, now } = {}) => new Collector({ reader: new Reader({ exec: run, home, now }), now });
@@ -405,8 +405,9 @@ test("a big transcript that grows is read again every 10 s, or once its agent fi
 test("runs don't overlap, and a stuck one is dropped after 10 s", async () => {
   let now = 0;
   const pending = [];
-  const c = collector({ now: () => now, exec: (_command, _args, options) => new Promise((done) => pending.push({ done, options })) });
+  const c = collector({ now: () => now, exec: onlyRuns((_command, _args, options) => new Promise((done) => pending.push({ done, options }))) });
   const stuck = c.collect("t1c");
+  await new Promise(setImmediate);
   assert.equal(pending[0].options.timeout, 9500, "a hung script fails before its run is dropped");
   assert.equal(await c.collect("t1c"), null);
   now = 9999;
@@ -415,6 +416,7 @@ test("runs don't overlap, and a stuck one is dropped after 10 s", async () => {
 
   now = 10000;
   const retry = c.collect("t1c");
+  await new Promise(setImmediate);
   assert.equal(pending.length, 2);
   pending[0].done({ code: 0, stdout: "", stderr: "" });
   assert.equal(await stuck, null, "the dropped run says nothing");

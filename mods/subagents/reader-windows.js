@@ -155,7 +155,7 @@ export class WindowsReader {
     } catch { return "failed"; }
   }
 
-  async refresh(terminal, { known, timeLeft }) {
+  async refresh(terminal, { known, timeLeft }, second = false) {
     const processes = this.processes(terminal);
     if (!processes) return { session: undefined };
     this.terminal = terminal;
@@ -195,11 +195,19 @@ export class WindowsReader {
     }
     this.metas = metas;
     this.last = { started, main: list.transcripts.get("main"), listed: new Map([...list.metas.values(), ...list.transcripts.values()].map((file) => [file.path, file])) };
-    this.branches.found = parseBranches(stdout);
-    const { files, failed } = parseRead(stdout), stale = new Set(staleFiles(list, known).map(({ path }) => path));
-    return {
-      session, metas: list.metas, transcripts: list.transcripts, fresh: new Map([...files].filter(([path]) => stale.has(path))),
-      failed: failed.filter((path) => stale.has(path)), incomplete: /^I$/m.test(stdout),
-    };
+    this.branches.found = new Map([...(second ? this.branches.found : []), ...parseBranches(stdout)]);
+    const { files, failed: refused } = parseRead(stdout), stale = new Set(staleFiles(list, known).map(({ path }) => path));
+    const fresh = new Map([...files].filter(([path]) => stale.has(path))), failed = refused.filter((path) => stale.has(path)), incomplete = /^I$/m.test(stdout);
+    const seen = { session, metas: list.metas, transcripts: list.transcripts, fresh, failed, incomplete };
+    // The script only knows marks, so it takes a file that was moved, as happens after /clear, for the one that was read.
+    // Now that its path is here, a second run reads it. This is rare.
+    const skipped = [...stale].some((path) => !fresh.has(path) && !failed.includes(path));
+    if (!skipped || incomplete || second || timeLeft() < 3 * SAVE_MS) return seen;
+    const stamps = new Map([...list.transcripts.values()].filter(({ path }) => fresh.has(path)).map((file) => [file.path, file]));
+    const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft }, true);
+    if (next.session?.id !== session.id) return next;
+    // What the first run read still counts, unless the file changed since then.
+    const same = [...next.transcripts.values()].filter(({ path, stamp }) => stamps.get(path)?.stamp === stamp).map(({ path }) => [path, fresh.get(path)]);
+    return { ...next, fresh: new Map([...same, ...next.fresh]) };
   }
 }

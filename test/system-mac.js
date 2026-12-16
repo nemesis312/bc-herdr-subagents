@@ -35,6 +35,8 @@ export function exec(command, args, { timeout, env = process.env }) {
   else calls.push(args[1] === LIST ? "list" : args[1] === READ ? args.slice(4) : "unknown");
   return result;
 }
+/** An exec() that only gets the reader's runs. This reader does nothing else. */
+export const onlyRuns = (exec) => exec;
 /** How many runs two refreshes of a session with one agent take, at least. */
 export const TWO_REFRESHES = 5;
 

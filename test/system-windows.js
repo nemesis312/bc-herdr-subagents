@@ -81,6 +81,8 @@ export function exec(command, given, { timeout, cwd, env = process.env }) {
   if (args.includes("-Branch")) lookups.push(result);
   return result;
 }
+/** An exec() that only gets the reader's runs: not its question, before the first one, of whether it may run. */
+export const onlyRuns = (exec) => (command, args, options) => (args.at(-1) === WHY ? Promise.resolve({ code: 0, stdout: "failed\r\n", stderr: "" }) : exec(command, args, options));
 /** How many runs two refreshes of a session with one agent take, at least. */
 export const TWO_REFRESHES = 2;
 
@@ -116,7 +118,7 @@ export async function lookUp(home, path) {
   let mark = "1";
   try { mark = markOf(main); } catch { /* The same. */ }
   const { code, stdout, stderr } = await run(home, "-Foreground", process.pid, "-Branch", mark);
-  const [, , answer = "5", name] = stdout.trimEnd().split("\t"); // Without an answer it isn't known, as reader-windows.js has it.
+  const [, , answer = "5", name] = (/^B\t.*$/m.exec(stdout)?.[0] ?? "").split("\t"); // Without an answer it isn't known, as reader-windows.js has it.
   return { code: code || Number(answer), stdout: name ? `${name}\n` : "", stderr };
 }
 

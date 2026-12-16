@@ -104,6 +104,24 @@ test("when a run doesn't have time for every transcript, the next one goes on", 
   assert.deepEqual([state.runs[1].given["-Again"], state.runs[1].given["-Same"]], [undefined, undefined], "what is left is the newest, so it's read anyway");
 });
 
+test("a transcript that was moved is read in the same refresh, and nothing is read twice", async () => {
+  const state = fake(), moved = AGENT.replace(NEW, OLD) + ".jsonl";
+  state.answer = ({ "-Main": main }) => (main ? text(...LIST, META) : text(...LIST, META, read(FILE), read(`${AGENT}.jsonl`)));
+  assert.equal((await state.collect()).state, "ok");
+  assert.equal(state.runs.length, 1);
+  const list = LIST.map((line) => line.replace(`${AGENT}.jsonl`, moved));
+  assert.notDeepEqual(list, LIST);
+  let runs = 0;
+  state.answer = () => (runs++ ? text(...list, META, read(moved)) : text(...list, META));
+  const { agents } = await state.collect();
+  assert.deepEqual([runs, agents.length, agents[0].reply?.model], [2, 1, "claude-a"], "its data is there at once");
+  await state.collect();
+  assert.equal(runs, 3, "only once");
+  state.answer = () => { runs++; return text(...list.map((line) => line.replace("6:5:4", "7:6:4")), META); };
+  await state.collect();
+  assert.equal(runs, 5, "a file that can't be found doesn't keep it running");
+});
+
 const hex = (n) => (0xa000000000000000n + BigInt(n)).toString(16) + "f";
 const SECOND = 4070944800; // START, in seconds.
 /** What describe() gets about `count` agents: each was last changed `ago(n)` seconds before the newest file. */
