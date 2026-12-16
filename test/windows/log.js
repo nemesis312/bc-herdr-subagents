@@ -2,19 +2,24 @@
 // log, several times. It only prints, like speed.js, and it runs on its own, as it counts every entry of its time.
 //   node test/windows/log.js
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Collector } from "../../mods/subagents/collect.js";
-import { Reader, exec, logged, startTerminal } from "../system-windows.js";
+import { WindowsReader } from "../../mods/subagents/reader-windows.js";
+import { Reader, SCRIPT, exec, logged, startTerminal } from "../system-windows.js";
 
 const SESSION = "11111111-1111-4111-8111-111111111111", REFRESHES = 30;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const { pid, children: [claude], stop } = await startTerminal(1);
 
+// On GitHub's machines, which have no Claude Code, the files go where Claude Code's do. So the script gets the arguments it
+// has for a person, and has to find that folder itself. Anywhere else they go in a temporary folder, one more argument.
+const USUAL = Boolean(process.env.CI) && !existsSync(join(homedir(), ".claude"));
+
 /** A session where one agent writes between two refreshes, and the rest ended an hour ago. */
 async function measure(count) {
-  const home = mkdtempSync(join(tmpdir(), "subagents-log-")), project = join(home, ".claude/projects/C--Users-someone-projects-app"), agents = join(project, SESSION, "subagents");
+  const temporary = mkdtempSync(join(tmpdir(), "subagents-log-")), home = USUAL ? homedir() : temporary, project = join(home, ".claude/projects/C--Users-someone-projects-app"), agents = join(project, SESSION, "subagents");
   try {
     mkdirSync(agents, { recursive: true });
     mkdirSync(join(home, ".claude/sessions"));
@@ -29,7 +34,7 @@ async function measure(count) {
     }
     await sleep(3000);
     const lengths = [], seen = (command, args, options) => { lengths.push([command, ...args].join(" ").length); return exec(command, args, options); };
-    const collector = new Collector({ reader: new Reader({ exec: seen, home, pids: () => ({ foreground: claude.pid, own: pid }) }) });
+    const collector = new Collector({ reader: new (USUAL ? WindowsReader : Reader)({ exec: seen, home, script: SCRIPT, pids: () => ({ foreground: claude.pid, own: pid }) }) });
     await collector.collect("t1");
     await sleep(3000);
     lengths.length = 0;
@@ -40,15 +45,15 @@ async function measure(count) {
       if (state !== "ok") throw new Error(`A wrong result: ${state}`);
     }
     await sleep(2000);
-    const entries = logged(since), copy = join(home, "copy.evtx"), ids = {};
+    const entries = logged(since), copy = join(temporary, "copy.evtx"), ids = {};
     for (const { id } of entries) ids[id] = (ids[id] ?? 0) + 1;
     execFileSync("wevtutil", ["epl", "Windows PowerShell", copy, `/q:*[System[TimeCreated[@SystemTime>='${since.toISOString()}']]]`]);
     const typical = [...lengths].sort((a, b) => a - b)[Math.floor(lengths.length / 2)];
-    console.log(`${count} agents, ${lengths.length} starts for ${REFRESHES} refreshes`);
+    console.log(`${count} agents, ${lengths.length} starts for ${REFRESHES} refreshes${USUAL ? "" : ", with one argument that only tests have"}`);
     console.log(`  command line: typical ${typical} characters, longest ${Math.max(...lengths)}`);
     console.log(`  entries: ${JSON.stringify(ids)}`);
     console.log(`  each start takes about ${(statSync(copy).size / lengths.length / 1024).toFixed(1)} KB of the log`);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { for (const path of [temporary, ...(USUAL ? [join(home, ".claude")] : [])]) rmSync(path, { recursive: true, force: true }); }
 }
 
 try {

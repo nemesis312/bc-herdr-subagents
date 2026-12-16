@@ -53,6 +53,7 @@ export const pids = (terminal) => ({ foreground: { t1c: claude, t2: other }[term
 export const markOf = (path) => `${(statSync(path, { bigint: true }).birthtimeNs / 100n + 621355968000000000n) % 10000000000n}`;
 /** Puts the names of the project folders back in the lines, where the script only says their marks. */
 function named(home, text) {
+  if (!home) return text; // speed.js and log.js have their own.
   const projects = join(home, ".claude/projects");
   let folders = [];
   try { folders = readdirSync(projects); } catch { /* A test took them away. */ }
@@ -60,7 +61,7 @@ function named(home, text) {
 }
 
 /** The script looks in the user's own folder unless it's told otherwise, which only tests do. */
-const inHome = (home, args) => (args.includes("-File") && !args.includes("-UserHome") ? [...args, "-UserHome", home] : args);
+const inHome = (home, args) => (home && args.includes("-File") && !args.includes("-UserHome") ? [...args, "-UserHome", home] : args);
 export class Reader extends WindowsReader {
   constructor({ home, exec, ...options }) { super({ script: SCRIPT, pids, exec: (command, args, options) => exec(command, inHome(home, args), options), ...options }); }
 }

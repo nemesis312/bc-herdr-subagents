@@ -273,7 +273,7 @@ test("real: files that are being written, renamed and deleted", real, async () =
   }
   const { code, stdout, stderr } = await reading;
   assert.deepEqual([code, stderr, steps > 10], [0, "", true]);
-  assert.match(stdout, new RegExp(`^T\\t\\./${PROJECT}/${NEW}.jsonl\\t.*\\tclaude-a\\t\\t1\\t0$`, "m"));
+  assert.match(stdout, new RegExp(`^T\\t\\./${markOf(join(home, ".claude/projects", PROJECT))}/${NEW}.jsonl\\t.*\\tclaude-a\\t\\t1\\t0$`, "m"));
 });
 
 test("real: the size of a file that stays open is the current one", real, async () => {
@@ -344,6 +344,7 @@ test("real: a file keeps its identity while it grows, and another one has its ow
 test("real: a meta.json that didn't change isn't read again", real, async () => {
   register(claude());
   const put = (description) => { const file = meta("a1", { description }); utimesSync(file, START / 1000, START / 1000); };
+  main(lines(asked(1, "Go"))); // Every session with agents has one. What is known counts only with it.
   put("one");
   const c = collector(), task = async () => (await c.collect("t1c")).agents[0].task;
   assert.equal(await task(), "one");
