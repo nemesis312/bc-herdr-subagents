@@ -98,7 +98,7 @@ Copy-Item -LiteralPath $keys "$keys.before-subagents"
 notepad.exe $keys
 ```
 
-If the file already has `ctrl-shift-a`, you use that shortcut for something else: close Notepad and leave it. Otherwise, add this line right below the one that says `"global": {`, and save:
+If the file already has `ctrl-shift-a`, it is either this panel's or you use it for something else: close Notepad and leave it. Otherwise, add this line right below the one that says `"global": {`, and save:
 
 ```json
 "ctrl-shift-a": "mod.open:subagents",
