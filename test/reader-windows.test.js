@@ -403,7 +403,7 @@ test("real: a run stops before its time is over, and keeps what it read", real, 
   transcript("a1", lines(said("msg_3", 1, usage(2))));
   let hurry = true;
   const c = collector({ exec: (command, args, options) => exec(command, args.map((arg, i) => (hurry && args[i - 1] === "-Budget" ? "1" : arg)), options) });
-  assert.deepEqual(await c.collect("t1c"), { state: "unreadable" });
+  assert.deepEqual(await c.collect("t1c"), { state: "loading" });
   assert.deepEqual(calls, ["list", [`./${PROJECT}/${NEW}/subagents/agent-a1.jsonl`]], "the smallest first");
   hurry = false;
   assert.equal((await c.collect("t1c")).state, "ok");
