@@ -73,10 +73,10 @@ Points are in brackets. Total: 28.
 
 ### 2. Separate the reader [3]
 
-- [ ] The collector asks a reader for lists, transcripts and branches, and doesn't build shell commands itself.
-- [ ] The printed lines are written down as a contract: line endings, paths, times, file identity, escapes and exit codes.
-- [ ] The same made-up sessions and expected lines can test both readers.
-- [ ] On macOS every existing test passes, and the scripts don't change.
+- [x] The collector asks a reader for lists, transcripts and branches, and doesn't build shell commands itself.
+- [x] The printed lines are written down as [a contract](reader.md): line endings, paths, times, file identity, escapes and exit codes.
+- [x] The same made-up sessions and expected lines can test both readers.
+- [x] On macOS every existing test passes, and the scripts don't change.
 
 ### 3. The Windows reader [8]
 

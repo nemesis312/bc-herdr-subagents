@@ -12,7 +12,7 @@ Herdr's own reference for writing mods is on your machine, matched to your versi
 
 ## Where things are
 
-The [v1 plan](docs/plan-v1.md#files) and the [v2 plan](docs/plan-v2.md#files) list every file and what it does. Tests of the mod are in `test/`. The plugin is in `claude-plugin/`, with its own tests in `claude-plugin/tests/`.
+The [v1 plan](docs/plan-v1.md#files) and the [v2 plan](docs/plan-v2.md#files) list every file and what it does. What reads Claude Code's files, and the lines it must print, are in [the reader](docs/reader.md). Tests of the mod are in `test/`. The plugin is in `claude-plugin/`, with its own tests in `claude-plugin/tests/`.
 
 ## Before you open a pull request
 
