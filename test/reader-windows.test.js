@@ -2,7 +2,7 @@
 // reader must do is in collect.test.js, branches.test.js and lines.test.js. Those marked "real" need Windows.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -99,7 +99,7 @@ test("why the script can't run", async () => {
 test("when a run doesn't have time for every transcript, the next one goes on", async () => {
   const state = fake();
   state.answer = ({ "-Main": main }) => (main ? text(...LIST, META, read(FILE)) : text(...LIST, META, read(`${AGENT}.jsonl`), "I"));
-  assert.deepEqual(await state.collect(), { state: "unreadable" });
+  assert.deepEqual(await state.collect(), { state: "loading" });
   assert.equal((await state.collect()).state, "ok");
   assert.deepEqual([state.runs[1].given["-Again"], state.runs[1].given["-Same"]], [undefined, undefined], "what is left is the newest, so it's read anyway");
 });
@@ -208,9 +208,13 @@ test("a folder that may not answer has its own run, and nothing waits for it", a
   const result = await state.collect();
   assert.deepEqual([result.main.branch, result.agents[0].branch], ["one", null]);
   assert.deepEqual([state.runs.length, state.runs[1].given["-Branch"], state.runs[1].options], [2, "4", { timeout: 5000, cwd: "C:\\mods" }]);
+  assert.equal(state.collector.withBranches(), null, "nothing new yet");
   release(`B\t${AGENT}.jsonl\t0\tshared\n`);
   await sleep(0);
-  assert.equal((await state.collect(1000)).agents[0].branch, "shared");
+  const soon = state.collector.withBranches();
+  assert.deepEqual(soon, { ...result, agents: [{ ...result.agents[0], branch: "shared" }] }, "at once, and nothing else changes");
+  assert.deepEqual([state.runs.length, state.collector.withBranches(), result.agents[0].branch], [2, null, null], "with no other run, and once");
+  assert.equal(await state.collect(1000), soon, "the next run has nothing to add");
   assert.equal(state.runs.filter(({ given }) => given["-Branch"]).length, 1);
   await state.collect(30000);
   assert.equal(state.runs.filter(({ given }) => given["-Branch"]).length, 2, "again after 30 s");
@@ -557,8 +561,9 @@ test("real: a drive that is a shared folder is looked up apart", { skip: real.sk
 });
 
 // Windows itself can follow all of these, so a reader that did would say "main". They use the folder that Windows shares
-// of each drive with administrators, and other names of the drive, so only in CI.
-const inCI = { skip: real.skip || (!process.env.CI && "only in CI") };
+// of each drive with administrators, and other names of the drive, so only on GitHub. Other tools set CI too, also on
+// someone's own PC.
+const inCI = { skip: real.skip || (process.env.GITHUB_ACTIONS !== "true" && "only on GitHub") };
 const volumeOf = (path) => execFileSync("mountvol", [path.slice(0, 3), "/L"], { encoding: "utf8" }).trim(); // \\?\Volume{...}\
 const sharedAs = (path) => `\\\\localhost\\${path[0]}$${path.slice(2)}`;
 
@@ -597,7 +602,8 @@ test("real: in a working folder on the network, a repo's junction isn't followed
 });
 
 test("real: a whole disk in a folder is like any other folder", inCI, async () => {
-  // Not in the test's own folder, which is deleted with all that is in it.
+  // Not in the test's own folder, which is deleted with all that is in it: until /D works, that is the whole disk. For the
+  // same reason this folder is only ever removed empty, and stays there if /D fails.
   const one = repo("one", "main"), wt = join(home, "wt"), disk = mkdtempSync(join(tmpdir(), "subagents-disk-"));
   mkdirSync(wt);
   execFileSync("mountvol", [disk, volumeOf(one)]);
@@ -605,7 +611,10 @@ test("real: a whole disk in a folder is like any other folder", inCI, async () =
     const there = join(disk, one.slice(3));
     writeFileSync(join(wt, ".git"), `gitdir: ${join(there, ".git")}\n`);
     assert.deepEqual((await look(there, wt)).rows, [["0", "main"], ["0", "main"]]);
-  } finally { execFileSync("mountvol", [disk, "/D"]); }
+  } finally {
+    execFileSync("mountvol", [disk, "/D"]);
+    rmdirSync(disk);
+  }
 });
 
 // --- Whether it can run, and what comes out. With each Windows policy: windows/policies.js.

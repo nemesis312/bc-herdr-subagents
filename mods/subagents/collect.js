@@ -90,14 +90,17 @@ export class Collector {
     this.failures = 0;
     this.files = new Map(); // path -> { stamp, size, inode, at, data, failures }
     this.agents = new Map(); // id -> the fields used from its meta.json
-    /** What the last run left unread: whether something failed, and from when on a big transcript can be read again. */
-    this.left = { failed: false, big: null };
+    this.owed = null; // While the runs have no time for everything: the paths that none of them has read yet.
+    /** What the last run left unread: whether something failed, whether the next one can go on with what there was no time
+     *  for, and from when on a big transcript can be read again. */
+    this.left = { failed: false, more: false, big: null };
   }
 
   /** Null when there is nothing new to say: not visible, a run is still going, or this run was dropped. The same
    *  object as the last time when nothing changed. `state` is "ok", "empty" (no subagents), "none" (no Claude in this
-   *  terminal) or "unreadable". A run that fails repeats the last good result, up to twice in a row, and so
-   *  does one that can't read a transcript it read before. */
+   *  terminal), "loading" (there is more than one run can read) or "unreadable". A run that fails repeats the last good
+   *  result, up to twice in a row, and so does one that can't read a transcript it read before. One that is loading
+   *  repeats it too, if there is one. */
   async collect(terminal, { visible = true } = {}) {
     const started = this.now();
     if (!visible || (this.run && started - this.run.started < RUN_MS)) return null;
@@ -106,14 +109,30 @@ export class Collector {
     try { result = await this.read(terminal); } catch { result = { state: "unreadable" }; }
     if (this.run !== run) return null; // It took too long, and another run took over.
     this.run = null;
-    if (result.state !== "unreadable") {
+    const isGood = Boolean(this.good) && this.good.terminal === terminal && this.good.session === this.session;
+    if (result.state === "loading") {
+      this.failures = 0;
+      if (isGood) return this.result;
+      this.good = null;
+    } else if (result.state !== "unreadable") {
       this.failures = 0;
       this.good = { terminal, session: this.session };
-    } else if (this.good?.terminal === terminal && this.good.session === this.session && ++this.failures < FAILURES) {
+    } else if (isGood && ++this.failures < FAILURES) {
       return this.result;
     } else this.good = null;
     const key = JSON.stringify(result);
     if (key !== this.key) { this.key = key; this.result = result; }
+    return this.result;
+  }
+
+  /** The last result with the branches found since then, as some are looked up apart from the runs. Null if there are no
+   *  new ones. It reads nothing. */
+  withBranches() {
+    const { main, agents } = this.result ?? {}, of = ({ id = "main" }) => this.reader.branches.of(id);
+    if (!main || [main, ...agents].every((agent) => agent.branch === of(agent))) return null;
+    const now = (agent) => ({ ...agent, branch: of(agent) });
+    this.result = { ...this.result, main: now(main), agents: agents.map(now) };
+    this.key = JSON.stringify(this.result);
     return this.result;
   }
 
@@ -122,9 +141,9 @@ export class Collector {
     const at = this.now(), { branches } = this.reader;
     const known = new Map([...this.files].map(([path, { stamp, size, inode, at: before }]) => [path, { stamp, size, inode, recent: Math.abs(at - before) < BIG_MS }]));
     const timeLeft = () => Math.min(EXEC_MS, Math.max(1, this.run.started + EXEC_MS - this.now())); // The clock may have gone back.
-    this.left = { failed: true, big: null };
+    this.left = { failed: true, more: false, big: null };
     const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft });
-    const { session, metas, transcripts, fresh, failed, incomplete } = seen;
+    const { session, metas, transcripts, fresh, failed, incomplete, unfinished } = seen;
     if (session === undefined) this.left.failed = false;
     if (!session) return { state: session === null ? "unreadable" : "none" };
     if (session.id !== this.session) {
@@ -136,25 +155,33 @@ export class Collector {
     if (!transcripts) return { state: "unreadable" };
 
     const tried = new Set(staleFiles(seen, known).map((file) => file.path));
+    const missing = [...transcripts.values()].some(({ path }) => !fresh.has(path) && !this.files.has(path));
+    // Whether a run without time for everything got somewhere. Each file counts once until all are read, so this can't go
+    // on forever with one that always changes.
+    const owed = [...tried].filter((path) => !this.owed || this.owed.has(path) || !this.files.has(path));
+    const more = Boolean(unfinished) && owed.some((path) => fresh.has(path));
+    this.owed = unfinished ? new Set(owed.filter((path) => !fresh.has(path))) : null;
     const files = new Map();
     for (const { path, stamp, size, inode } of transcripts.values()) {
       const data = fresh.get(path);
       // One that vanished or couldn't be read keeps its data, and its old stamp, so the next run tries again.
       const file = data ? { stamp, size, inode, at, data, failures: 0 } : this.files.get(path);
-      if (file && !data && tried.has(path)) file.failures++;
+      if (file && !data && tried.has(path) && (!more || failed.includes(path))) file.failures++;
       if (file) files.set(path, file);
     }
     this.files = files;
     const unread = [...transcripts.values()].filter(({ path, stamp }) => files.get(path)?.stamp !== stamp);
     const waiting = unread.filter(({ path }) => !tried.has(path)).map(({ path }) => files.get(path).at + BIG_MS);
-    this.left = { failed: Boolean(incomplete) || unread.length > waiting.length || [...metas.values()].some(({ fields }) => !fields), big: waiting.length ? Math.min(...waiting) : null };
+    const isLeft = more ? failed.length > 0 : unread.length > waiting.length;
+    this.left = { failed: Boolean(incomplete) || isLeft || [...metas.values()].some(({ fields }) => !fields), more, big: waiting.length ? Math.min(...waiting) : null };
     // What was read is kept above, so the next run only has to read the rest.
-    if (incomplete || failed.some((path) => !files.has(path))) return { state: "unreadable" };
+    if (incomplete || (unfinished && !more) || failed.some((path) => !files.has(path))) return { state: "unreadable" };
     if ([...files.values()].some((file) => file.failures >= FAILURES)) {
       this.good = null; // Its failures were counted here: collect() doesn't have to wait for more.
       return { state: "unreadable" };
     }
     if ([...files.values()].some((file) => file.data.odd)) return { state: "unreadable" };
+    if (more && missing) return { state: "loading" };
 
     const dataOf = (id) => files.get(transcripts.get(id)?.path)?.data ?? EMPTY;
     const agents = [];

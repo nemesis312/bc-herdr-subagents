@@ -1,6 +1,6 @@
 // What a panel remembers about each terminal it has shown. No Herdr imports, so Node can test it.
 
-const NO_CLAUDE = "No Claude Code session in this tab.", CANT_READ = "Can't read this session.";
+const NO_CLAUDE = "No Claude Code session in this tab.", CANT_READ = "Can't read this session.", LOADING = "Loading…";
 // Those of Windows that say more than that.
 const PROBLEMS = {
   wsl: "The subagents panel doesn't support WSL yet.",
@@ -19,15 +19,18 @@ export const STEPS = {
 
 export class Session {
   /** `terminal` is undefined without a Claude in the tab. `newCollector()` is called for terminals on this machine only,
-   *  with the terminal. It may give a word instead, which says why this system can't have one. */
+   *  with the terminal. It may give a word instead, which says why this system can't have one, or undefined if it's too
+   *  soon to know. */
   constructor(terminal, newCollector) {
     const remote = terminal?.includes("/");
     const made = terminal && !remote ? newCollector(terminal) : null;
+    /** It's too soon for a collector. The next get() of this terminal tries again. */
+    this.waiting = made === undefined;
     /** Why nothing can be read: "wsl", or the Windows reader's "forbidden", "marked" or "failed". Null if it can, or if
      *  nobody knows. While it has `data`, that is still good. */
     this.problem = typeof made === "string" ? made : null;
-    this.collector = this.problem ? null : made;
-    this.message = remote ? "This Claude runs on another machine, which isn't supported yet." : this.problem ? PROBLEMS[this.problem] : terminal ? "Loading…" : NO_CLAUDE;
+    this.collector = this.problem ? null : made ?? null;
+    this.message = remote ? "This Claude runs on another machine, which isn't supported yet." : this.problem ? PROBLEMS[this.problem] : terminal ? LOADING : NO_CLAUDE;
     this.data = null;
     this.readAt = 0;
     this.id = null; // Outlives `data`, so a session that can be read again keeps its selection.
@@ -44,7 +47,7 @@ export class Session {
     }
     this.data = result.session ? result : null;
     this.problem = this.collector?.problem ?? null;
-    this.message = result.state === "unreadable" ? PROBLEMS[this.problem] ?? CANT_READ : result.state === "none" ? NO_CLAUDE : null;
+    this.message = result.state === "unreadable" ? PROBLEMS[this.problem] ?? CANT_READ : result.state === "none" ? NO_CLAUDE : result.state === "loading" ? LOADING : null;
   }
 }
 
@@ -56,7 +59,7 @@ export class Sessions {
   }
 
   get(terminal) {
-    if (!this.all.has(terminal)) this.all.set(terminal, new Session(terminal, this.newCollector));
+    if (this.all.get(terminal)?.waiting ?? true) this.all.set(terminal, new Session(terminal, this.newCollector));
     return this.all.get(terminal);
   }
 

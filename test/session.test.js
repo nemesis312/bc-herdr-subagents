@@ -32,6 +32,8 @@ test("the selection and the open boxes last as long as the session", () => {
   session.open.add("main");
   session.take({ state: "unreadable" });
   assert.deepEqual(state(), ["x", ["main"], "Can't read this session.", false]);
+  session.take({ state: "loading" });
+  assert.deepEqual(state(), ["x", ["main"], "Loading…", false]);
   session.take({ state: "none" });
   session.take(ok("a"));
   assert.deepEqual(state(), ["x", ["main"], null, true]);

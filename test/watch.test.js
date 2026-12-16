@@ -357,6 +357,78 @@ test("a run that fails is tried twice more, and then once a minute", async () =>
   assert.equal(pc.version, pc.files.get(MAIN).version, "and changes count again");
 });
 
+/** Makes each run read only `count` of the transcripts that are due, the first ones by name, and say so if any are left. */
+function slow(pc, count, isStuck = () => false) {
+  const print = pc.print, read = new Map();
+  pc.print = () => {
+    if (!pc.checks) return ""; // Only asked whether it may run.
+    const text = print.call(pc), due = [...pc.files].filter(([path, { version }]) => text.includes(` ${path}\n`) && read.get(path) !== version).map(([path]) => path).sort();
+    const now = due.filter((path) => !isStuck(path)).slice(0, count);
+    for (const path of now) read.set(path, pc.files.get(path).version);
+    const left = text.split("\n").filter((line) => !/^[TUB]\t/.test(line) || now.includes(line.split("\t")[1])).join("\n");
+    return left + (now.length < due.length ? "I\n" : "");
+  };
+}
+function addAgents(pc, count) {
+  for (let n = 1; n <= count; n++) {
+    pc.metas.set(`${AGENT(NEW, `a${n}`)}.meta.json`, "Explore\tTask\t\t\t\t\t");
+    pc.save(`${AGENT(NEW, `a${n}`)}.jsonl`);
+  }
+}
+const states = (pc) => [...new Set(pc.shown.map(({ result }) => result.state))];
+
+test("a first load too big for one run says it's loading, and goes on after the usual rest", async () => {
+  const pc = new Pc({ status: "idle", took: 1000 });
+  addAgents(pc, 7);
+  slow(pc, 1); // Eight transcripts, so eight runs.
+  await pc.pass(25 * SECOND);
+  assert.deepEqual(states(pc), ["loading", "ok"]);
+  assert.deepEqual([pc.runs.length, pc.pace.failures, pc.last.agents.length, pc.version], [8, 0, 7, 1]);
+  for (const [i, run] of pc.runs.entries()) if (i) {
+    const rest = run.at - pc.runs[i - 1].ended;
+    assert.ok(rest >= 2 * SECOND && rest <= 2 * SECOND + TICK, `it rested ${rest} ms`);
+  }
+});
+
+test("a load that gets no further counts as a failure, also if it reads the same file again and again", async () => {
+  for (const growing of [false, true]) {
+    const pc = new Pc({ status: "idle" }), stuck = `${AGENT(NEW, "a1")}.jsonl`;
+    addAgents(pc, 1);
+    slow(pc, 1, (path) => path === stuck);
+    await pc.pass(20 * SECOND, (now) => { if (growing && now % SECOND === 0) pc.save(MAIN); });
+    assert.deepEqual([states(pc), pc.last.state], [["loading", "unreadable"], "unreadable"], `growing: ${growing}`);
+    assert.ok(pc.pace.failures >= 3);
+    if (!growing) assert.equal(pc.runs.length, 4, "the one that got somewhere, and three that didn't");
+    assert.ok((await pc.runsIn(5 * MINUTE)).length <= 6, "then once a minute");
+  }
+});
+
+test("when too much changed for one run, what was there stays, and the rest follows", async () => {
+  const pc = new Pc({ status: "idle" });
+  addAgents(pc, 7);
+  await pc.pass(5 * SECOND);
+  slow(pc, 1);
+  for (const path of [...pc.files.keys()]) pc.save(path);
+  // The first run reads them all once more, as slow() starts without knowing any.
+  await pc.pass(30 * SECOND);
+  assert.deepEqual([states(pc), pc.pace.failures], [["ok"], 0]);
+  assert.deepEqual([pc.version, ...pc.last.agents.map(({ models }) => models["claude-a"].output)], Array(8).fill(2));
+
+  addAgents(pc, 9); // Two of them new.
+  await pc.pass(40 * SECOND);
+  assert.deepEqual([states(pc), pc.last.agents.length], [["ok"], 9], "new ones don't take away the rest");
+});
+
+test("a load with another error isn't only loading", async () => {
+  const pc = new Pc({ status: "idle" }), locked = `${AGENT(NEW, "a1")}.jsonl`;
+  addAgents(pc, 3);
+  slow(pc, 1);
+  const print = pc.print;
+  pc.print = () => `${print()}E\t${locked}\n`;
+  await pc.pass(2 * SECOND);
+  assert.deepEqual([pc.last.state, pc.pace.failures], ["unreadable", 1]);
+});
+
 test("a file that can't be read is tried again, though nothing else changes", async () => {
   const pc = await quiet(), print = pc.print;
   let locked = true;

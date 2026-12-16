@@ -9,7 +9,8 @@ const BRANCHES_MS = 30000;
 const TRIES = 3; // Runs that fail in a row, before only a change or the slow check starts another.
 const WATCH_AGAIN_MS = 1000; // Asking Herdr to watch a folder that isn't there costs next to nothing.
 
-/** "windows", "wsl" when Herdr works inside it, or null for any other system. Takes Herdr's window() and settings(). */
+/** "windows", "wsl" when Herdr works inside it, or null for any other system. Takes Herdr's window() and settings().
+ *  Only window() knows the system, so wait until there is one. */
 export const systemOf = (window, settings) => (window?.platform !== "windows" ? null : settings?.wsl ? "wsl" : "windows");
 
 /** A terminal's processes, as the Windows reader wants them, from Herdr's terminals(). `others` has those of the other
@@ -40,6 +41,11 @@ export class Pace {
   // Also true when the clock has gone back: that time would otherwise stay in the future.
   passed(at, ms) {
     return Math.abs(this.now() - at) >= ms;
+  }
+
+  /** The last result with the branches found since then, or null if there are no new ones. */
+  withBranches() {
+    return this.collector.withBranches();
   }
 
   want(at) {
@@ -124,10 +130,10 @@ export class Pace {
     this.ended = this.now();
     // The PC may have slept in the middle of the run.
     this.rest = Math.max(LEAST_REST_MS, REST * Math.min(Math.abs(this.ended - this.started), RUN_MS));
-    const { failed, big } = this.collector.left;
+    const { failed, more, big } = this.collector.left;
     this.failures = failed || !result ? this.failures + 1 : 0;
     if (big) this.want(big);
-    if (this.failures > 0 && this.failures < TRIES) this.want(this.ended);
+    if (more || (this.failures > 0 && this.failures < TRIES)) this.want(this.ended);
     return result;
   }
 }

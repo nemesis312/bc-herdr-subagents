@@ -31,7 +31,7 @@ export const PathBuilder = { stroke: div };
 globalThis.window = { paint_path: div };
 
 // herdr
-let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, wsl, runs, watches, check, userHome;
+let saved, zoom, claude, now, limitsFile, reads, visible, tabInFront, system, noWindow, wsl, runs, watches, check, userHome;
 const open = new Set(); // The panels on screen.
 const redrawAll = () => { for (const panel of open) panel.dirty = true; };
 export const checking = () => false, closeOverlay = () => {}, run = () => {}, home = () => userHome, props = () => ({ tab: "s1" });
@@ -52,7 +52,7 @@ export const watchFolder = (path) => {
   watches.add(watch);
   return watch;
 };
-export const focused = () => ({ tab: tabInFront }), window = () => ({ visible, platform: system }), settings = () => ({ zoom, wsl });
+export const focused = () => ({ tab: tabInFront }), window = () => (noWindow ? null : { visible, platform: system }), settings = () => ({ zoom, wsl });
 export const panes = () => (claude ? [{ tab: "s1", app: "claude-code", terminal: "t1", title: "✳ Add export", focused: true }] : []);
 export const theme = () => new Proxy({}, { get: (_, color) => color });
 export const shared = (key) => saved[key];
@@ -155,6 +155,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
   });
   beforeEach(() => {
     [saved, zoom, claude, now, limitsFile, reads, visible, tabInFront] = [{}, 1, true, START, null, [], true, "s1"];
+    noWindow = false;
     [system, wsl, runs, watches, check, userHome] = ["macos", undefined, [], new Set(), "failed", "/home/me"];
     open.clear();
   });
@@ -446,6 +447,41 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     [...watches][1].changed(`\\\\?\\C:\\Users\\me\\.claude\\projects\\-p\\${UUID}.jsonl`);
     await one.pass(1000);
     assert.equal(runs.length, 2, "a change");
+  });
+
+  test("a panel that starts before its window waits for it to know the system", async () => {
+    for (const [name, reader] of [["windows", "WindowsReader"], ["macos", "MacReader"]]) {
+      [system, noWindow, runs] = [name, true, []];
+      const one = new Panel(); // Until there is a window, the stand-ins take any run as an error.
+      one.view.session.collector = null;
+      one.draw();
+      await one.pass(2000);
+      assert.ok(has(one, "Loading…"), name);
+      assert.deepEqual([one.view.session.collector, runs.length, watches.size], [null, 0, 0], name);
+      noWindow = false;
+      for (const job of one.timers) job(one.cx); // The next turn of its timer.
+      const { collector } = one.view.session;
+      assert.equal((collector.collector ?? collector).reader.constructor.name, reader);
+      assert.equal(one.jobs.length > 0, true, "and it reads at once");
+      one.view.close(one.cx);
+    }
+    [system, noWindow, claude] = ["macos", true, false];
+    assert.ok(has(await new Panel().draw().pass(500), "No Claude Code session in this tab."), "this needs no window");
+  });
+
+  test("Windows: a branch that was looked up apart shows soon, with no other run", async () => {
+    const one = await onWindows();
+    answer(OUTPUT.replace(`B\t${AGENT}.jsonl\t0\tmain`, `B\t${AGENT}.jsonl\t6\t`));
+    await one.pass(1000);
+    assert.equal(runs.length, 2);
+    assert.equal(runs[1].args.at(-2), "-Branch");
+    await one.pass(1000);
+    assert.ok(!has(one, "on-the-network"));
+    answer(`B\t${AGENT}.jsonl\t0\ton-the-network\n`);
+    await one.pass(1000);
+    assert.ok(has(one, "on-the-network") && has(one, "Look around"));
+    await one.pass(5000);
+    assert.equal(runs.length, 2);
   });
 
   test("Windows: times and quiet move on with nothing running, also with Plan limits off", async () => {

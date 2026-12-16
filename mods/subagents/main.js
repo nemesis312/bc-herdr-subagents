@@ -27,8 +27,10 @@ const SECTIONS = "subagents.sections"; // Where Herdr keeps them, for every pane
 // Also true when the clock has gone back: the time would otherwise stay in the future, and nothing would be read until then.
 const isDue = (at) => Math.abs(Date.now() - at) >= REFRESH_MS;
 const flat = (node) => [node, ...node.children.flatMap(flat)];
-/** What reads a terminal's session, or "wsl" if Herdr works there. On Windows it's a Pace, which also says when to read. */
+/** What reads a terminal's session, or "wsl" if Herdr works there. On Windows it's a Pace, which also says when to read.
+ *  Undefined while there is no window, as only that knows the system. */
 function newCollector(terminal) {
+  if (!window()) return undefined;
   const system = systemOf(window(), settings());
   if (system === "wsl") return system;
   if (!system) return new Collector({ reader: new MacReader({ exec, home: home() }) });
@@ -77,7 +79,7 @@ export default class Subagents extends View {
     // Claude puts its task in the terminal's title, after a spinner.
     this.title = pane?.title.replace(/^[^\p{L}\p{N}]+/u, "") ?? "";
     this.sessions.prune(all);
-    if (terminal !== this.terminal) {
+    if (terminal !== this.terminal || this.session.waiting) {
       this.terminal = terminal;
       this.session = this.sessions.get(terminal);
       this.update(cx);
@@ -100,7 +102,9 @@ export default class Subagents extends View {
       this.watch.stop();
       return Boolean(collector) && due;
     }
-    if (due) this.update(cx); // The time alone changes what it says, with nothing read.
+    const found = collector.withBranches(); // Some are looked up apart, and end after the run that asked for them.
+    if (found) session.take(found);
+    if (due || found) this.update(cx); // The time alone changes what it says, with nothing read.
     return this.watch.isDue(collector, (job) => cx.spawn(job));
   }
 

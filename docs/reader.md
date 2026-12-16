@@ -8,7 +8,7 @@ This page is the contract between a reader and the collector (`collect.js`). `te
 
 ```js
 reader.refresh(terminal, { session, known, timeLeft })
-  // -> { session, metas, transcripts, fresh, failed, incomplete }
+  // -> { session, metas, transcripts, fresh, failed, incomplete, unfinished }
 reader.branches // { follow(live), of(id), forget(id) }
 ```
 
@@ -30,7 +30,8 @@ It gives:
 | `session` | What `pickSession()` says about the `S` lines: the session, `undefined` if there is no Claude, or `null` if its file can't be understood. In the last two cases nothing else is needed |
 | `metas`, `transcripts` | What `parseList()` makes of the `A` and `F` lines **of that session**, also right after `/clear`. Without `transcripts`, the session is known but its files couldn't be listed |
 | `fresh`, `failed` | What `parseRead()` makes of the `T`, `U` and `E` lines, for exactly the transcripts that `staleFiles()` picks |
-| `incomplete` | True if a run failed and others didn't. What they read is kept |
+| `incomplete` | True if a run failed and others didn't. What they read is kept, and the refresh counts as a failure |
+| `unfinished` | True if nothing failed, but there wasn't time for every transcript. What was read is kept, and the next refresh goes on. Only Windows' reader says so |
 
 It rejects if nothing could be read. Every complete `meta.json` has its `fields` each time: a reader that doesn't read unchanged ones again must remember what they said.
 
@@ -50,7 +51,8 @@ reader.problem // null, "forbidden", "marked" or "failed"
 - The reader remembers what each `meta.json` said, with its stamp, and the script prints an `A` line only for those that changed. One changed in the last 2 seconds is read again, as its time is in whole seconds.
 - `follow()` only notes who to ask about. The next run looks them up, if 30 s have passed. A transcript that is new to the script is looked up in the same run, so the first one already has the branches.
 - What the script needs to know goes in its command line, as Herdr's `exec` has no standard input and no file is written. Windows logs that line, so it has [only numbers, and few](#what-windows-logs).
-- If there isn't time for every transcript, it reads the smallest ones and prints `I`. The next run goes on.
+- If there isn't time for every transcript, it reads the smallest ones and prints `I`. The next run goes on, after the usual rest. Until each has been read once the panel says "Loading…", or keeps what it showed of this session before. Such a run isn't a failure if it read a file that was still owed. Each file counts once until all are read, so a run that only reads a growing file again does count as a failure.
+- A branch that was looked up in a run of its own is shown when that ends, within half a second and with no other run. The panel asks the collector for it (`withBranches()`).
 
 `problem` says why the last run couldn't read anything:
 
@@ -84,7 +86,7 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 
 The collector sees every file's stamp in the `F` lines. If a file changed and kept an older time, so that the script took it for known, or if two files have the same mark, it finds out there. Then a second run follows at once and reads it. That also happens when a transcript is moved, as its mark stays the same, and it's rare. If the list doesn't fit in the 32,767 characters that Windows allows, files are read again instead.
 
-On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which can take less than an hour while Claude works without a pause, as then there is one every 2 or 3 s. `test/windows/log.js` measures the size of each start and the log's own limit. The time to fill it is worked out from those, and nobody has seen it happen.
+On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which takes 30 to 60 minutes of constant work, as then there is one every 1.5 to 3 s. `test/windows/log.js` measures the size of each start and the log's own limit. The time to fill it is worked out from those, and nobody has seen it happen.
 
 With "script block logging" on, which some companies use, Windows may also log the script's text and its path, in the log "Microsoft-Windows-PowerShell/Operational". That hasn't been tried. It is off on GitHub's Windows, where the script's text wasn't logged.
 
@@ -102,6 +104,7 @@ On macOS the panel refreshes every 2 seconds. On Windows `watch.js` decides, bec
 | The terminal's processes changed | |
 | A branch is due | Every 30 s while Claude is busy or an agent shows as working |
 | 60 s passed since the last run started | In case a change was missed. The folders are then watched anew too, as a watch can die without a word |
+| The last run had no time for everything | As long as each one reads something that was still owed |
 | The last run failed | Twice more. After that, only for the reasons above, and if `problem` says why, only once a minute or when the panel is shown |
 
 Whatever the reason, it first rests twice what the last run took, and at least 1 s. The reader therefore takes at most a third of the time, on any PC:
@@ -114,7 +117,7 @@ Whatever the reason, it first rests twice what the last run took, and at least 1
 
 These come from the made-up PC of `watch.test.js`, with Claude writing 10 times a second. A run that hangs is stopped after 9.5 s, and then rests 19.
 
-A transcript over 20 MB is read every 10 s. A change in it starts a run only once those have passed, so it shows up to 10 s later plus the run. The collector says in `left` what its last run couldn't read: whether something failed, and when a big transcript's time comes. That is how its last change is never left out.
+A transcript over 20 MB is read every 10 s. A change in it starts a run only once those have passed, so it shows up to 10 s later plus the run. The collector says in `left` what its last run couldn't read: whether something failed, whether the next run can go on, and when a big transcript's time comes. That is how its last change is never left out.
 
 Times, and an agent that becomes quiet, only need the panel to draw again, which it does every 2 s.
 
@@ -165,7 +168,7 @@ If there are copies, print them all: the collector takes the newest.
 
 **B**: what a lookup of a transcript's branch found. See [Branches](#branches). Only a reader that looks up several in one run prints it.
 
-**I**: the run ended before it read every transcript, and the reader gives `incomplete`.
+**I**: the run ended before it read every transcript, and the reader gives `unfinished`.
 
 ### Paths
 

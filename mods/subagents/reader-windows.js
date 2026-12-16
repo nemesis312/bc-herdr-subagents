@@ -121,6 +121,7 @@ export class WindowsReader {
     this.folder = script.replace(/[\\/][^\\/]*$/, "");
     this.allowed = false; // Nobody has asked yet whether the person lets script files run.
     this.last = { listed: new Map(), main: null, started: 0 }; // What the last run listed.
+    this.unfinished = false; // Whether the last run had no time for every transcript.
     this.metas = new Map(); // path -> { stamp, fields } of each meta.json, so the script reads only those that change
     /** Why the last run couldn't read anything: null if it could, "forbidden" if this PC doesn't allow scripts, "marked"
      *  if Windows marked the file as downloaded, and "failed" for anything else. */
@@ -195,14 +196,16 @@ export class WindowsReader {
     }
     this.metas = metas;
     this.last = { started, main: list.transcripts.get("main"), listed: new Map([...list.metas.values(), ...list.transcripts.values()].map((file) => [file.path, file])) };
-    this.branches.found = new Map([...(second ? this.branches.found : []), ...parseBranches(stdout)]);
+    // Until everything is read nobody takes them, so those of the runs before are kept.
+    this.branches.found = new Map([...(second || this.unfinished ? this.branches.found : []), ...parseBranches(stdout)]);
     const { files, failed: refused } = parseRead(stdout), stale = new Set(staleFiles(list, known).map(({ path }) => path));
-    const fresh = new Map([...files].filter(([path]) => stale.has(path))), failed = refused.filter((path) => stale.has(path)), incomplete = /^I$/m.test(stdout);
-    const seen = { session, metas: list.metas, transcripts: list.transcripts, fresh, failed, incomplete };
+    const fresh = new Map([...files].filter(([path]) => stale.has(path))), failed = refused.filter((path) => stale.has(path)), unfinished = /^I$/m.test(stdout);
+    this.unfinished = unfinished;
+    const seen = { session, metas: list.metas, transcripts: list.transcripts, fresh, failed, unfinished };
     // The script only knows marks, so it takes a file that was moved, as happens after /clear, for the one that was read.
     // Now that its path is here, a second run reads it. This is rare.
     const skipped = [...stale].some((path) => !fresh.has(path) && !failed.includes(path));
-    if (!skipped || incomplete || second || timeLeft() < 3 * SAVE_MS) return seen;
+    if (!skipped || unfinished || second || timeLeft() < 3 * SAVE_MS) return seen;
     const stamps = new Map([...list.transcripts.values()].filter(({ path }) => fresh.has(path)).map((file) => [file.path, file]));
     const next = await this.refresh(terminal, { known: new Map([...known, ...[...stamps].map(([path, file]) => [path, { ...file, recent: false }])]), timeLeft }, true);
     if (next.session?.id !== session.id) return next;
