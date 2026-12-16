@@ -78,23 +78,61 @@ test("real: what a browser marked as downloaded can run once it's installed, and
   assert.equal(readFileSync(mark(join(copy, "mods/subagents/reader.ps1")), "utf8"), zone, "the one that was downloaded stays as it was");
 });
 
+const blocks = (file) => [...readFileSync(join(REPO, file), "utf8").matchAll(/```powershell\r?\n([^]*?)```/g)].map(([, code]) => code.replaceAll("\r", ""));
+
+test("the README has the recipe's steps for Windows, letter by letter", () => {
+  const steps = blocks("RECIPE.md"), readme = blocks("README.md");
+  assert.equal(steps.length, 3);
+  for (const step of steps) assert.ok(readme.includes(step), step);
+});
+
 test("real: the steps of the recipe, without Node or Git", { skip: !WINDOWS && "it needs Windows" }, async () => {
-  const [steps, unblock] = [...readFileSync(join(REPO, "RECIPE.md"), "utf8").matchAll(/```powershell\r?\n([^]*?)```/g)].map(([, code]) => code);
-  // The same file as GitHub's, without the network: everything in one folder.
-  const top = join(folder, "pack/bc-herdr-subagents-main"), user = join(folder, "it's me"), mods = join(user, ".config/herdr-app/mods"), zone = join(mods, "subagents/reader.ps1:Zone.Identifier");
+  const [download, copy, unblock] = blocks("RECIPE.md");
+  // The same file as GitHub's, without the network: everything in one folder. Only its address is changed in the steps.
+  const packed = join(folder, "repo.tar.gz"), temp = join(folder, "temp"), top = join(folder, "pack/bc-herdr-subagents-main"), user = join(folder, "it's me"), mods = join(user, ".config/herdr-app/mods"), zone = join(mods, "subagents/reader.ps1:Zone.Identifier");
   cpSync(join(REPO, "mods"), join(top, "mods"), { recursive: true });
   const tar = "C:\\Windows\\System32\\tar.exe", system = "C:\\Windows\\System32;C:\\Windows\\System32\\WindowsPowerShell\\v1.0";
   const start = (command, args, options) => new Promise((done) => execFile(command, args, options, (error, stdout, stderr) => done({ code: error ? error.code : 0, stdout, stderr })));
-  assert.equal((await start(tar, ["-czf", join(folder, "repo.tar.gz"), "-C", join(folder, "pack"), "bc-herdr-subagents-main"], {})).code, 0);
-  const local = steps.replace(/^curl\.exe .* -o (.*)$/m, `Copy-Item '${join(folder, "repo.tar.gz").replaceAll("'", "''")}' $1`);
-  assert.notEqual(local, steps);
-  const bare = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["PATH", "PSMODULEPATH", "USERPROFILE"].includes(name.toUpperCase())));
-  const powershell = (code) => start("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; ${code}`], { env: { ...bare, PATH: system, USERPROFILE: user } });
-  mkdirSync(mods, { recursive: true });
-  for (const time of ["first", "again, as an update"]) {
-    assert.deepEqual(await powershell(local), { code: 0, stdout: "", stderr: "" }, time);
-    assert.deepEqual([readdirSync(mods), readdirSync(join(mods, "subagents")).sort()], [["subagents"], readdirSync(join(REPO, "mods/subagents")).sort()], time);
+  assert.equal((await start(tar, ["-czf", packed, "-C", join(folder, "pack"), "bc-herdr-subagents-main"], {})).code, 0);
+  const from = (path) => {
+    const local = download.replace(/"https:\/\/github\.com\/[^"]+"/, `"file:///${path.replaceAll("\\", "/")}"`);
+    assert.notEqual(local, download);
+    return local;
+  };
+  const bare = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["PATH", "PSMODULEPATH", "USERPROFILE", "TEMP", "TMP"].includes(name.toUpperCase())));
+  const powershell = (code) => start("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", code], { env: { ...bare, PATH: system, USERPROFILE: user, TEMP: temp, TMP: temp } });
+  const given = (path) => `$repo = '${path.replaceAll("'", "''")}'\n`;
+  for (const path of [mods, temp]) mkdirSync(path, { recursive: true });
+
+  // Without a whole download the first step stops, and then the second one does, also if $repo was set before.
+  writeFileSync(join(folder, "damaged.tar.gz"), readFileSync(packed).subarray(0, 2000));
+  for (const name of ["missing.tar.gz", "damaged.tar.gz"]) {
+    assert.notEqual((await powershell(from(join(folder, name)))).code, 0, name);
+    const { code, stdout, stderr } = await powershell(`${given(join(temp, "bc-herdr-subagents-old"))}try {\n${from(join(folder, name))}} catch { "stopped" }\n${copy}`);
+    assert.deepEqual([code, stdout, readdirSync(mods)], [1, "stopped\r\n", []], name);
+    assert.match(stderr, /Download it first/, name);
   }
+
+  // Each in a window of its own: the first only downloads, to a new folder each time, and the second must be told which.
+  const { stdout: one } = await powershell(from(packed)), { code, stdout: two, stderr } = await powershell(from(packed));
+  assert.deepEqual([code, stderr], [0, ""]);
+  for (const path of [one, two]) assert.match(path, /^[^\r\n]+\\bc-herdr-subagents-[0-9a-f-]{36}\r\n$/);
+  assert.notEqual(one, two);
+  const all = readdirSync(join(REPO, "mods/subagents")).sort();
+  assert.deepEqual([readdirSync(mods), readdirSync(join(two.trim(), "mods/subagents")).sort()], [[], all]);
+  assert.equal((await powershell(copy)).code, 1);
+  assert.equal((await powershell(given(join(folder, "pack")) + copy)).code, 1, "a folder that the first step didn't make");
+  assert.deepEqual([readdirSync(mods), existsSync(top)], [[], true]);
+  assert.deepEqual(await powershell(given(two.trim()) + copy), { code: 0, stdout: "", stderr: "" });
+  assert.deepEqual([readdirSync(join(mods, "subagents")).sort(), existsSync(one.trim()), existsSync(two.trim())], [all, true, false]);
+
+  // Both in the same window, as an update.
+  writeFileSync(join(mods, "subagents/reader.ps1"), "old");
+  const before = readdirSync(temp), update = await powershell(`${from(packed)}\n${copy}`);
+  assert.deepEqual([update.code, update.stderr, readdirSync(temp)], [0, "", before]);
+  assert.deepEqual([readdirSync(mods), readdirSync(join(mods, "subagents")).sort()], [["subagents"], all]);
+  assert.deepEqual(readFileSync(join(mods, "subagents/reader.ps1")), readFileSync(join(REPO, "mods/subagents/reader.ps1")));
+
   writeFileSync(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
   assert.deepEqual(await powershell(unblock), { code: 0, stdout: "", stderr: "" });
   assert.throws(() => readFileSync(zone), { code: "ENOENT" });

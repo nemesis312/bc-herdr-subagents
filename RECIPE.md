@@ -92,22 +92,46 @@ To add these files as they are, copy `mods/subagents` to `~/.config/herdr-app/mo
 
 `keys.json` has two keys in `global`, both `"mod.open:subagents"`: `cmd-shift-a` for macOS and `ctrl-shift-a` for Windows. Herdr has one file for every system, and neither key does anything on the other one. Ask before replacing a key the person already uses.
 
-**On Windows,** Node and Git aren't needed. Copy every file of `mods/subagents`, also `reader.ps1`: without it the panel can't read anything. Download with a program, not with a browser, as Windows marks what a browser downloads and then refuses to run that script. In PowerShell:
+**On Windows,** Node and Git aren't needed. Copy every file of `mods/subagents`, also `reader.ps1`: without it the panel can't read anything. Download with a program, not with a browser, as Windows marks what a browser downloads and then refuses to run that script. There are two steps in PowerShell, with reading and asking between them.
+
+First, download to a new folder. This installs nothing, and prints the folder:
 
 ```powershell
-$repo = Join-Path $env:TEMP "bc-herdr-subagents"
-$mods = Join-Path $env:USERPROFILE ".config\herdr-app\mods"
-New-Item -ItemType Directory -Force $repo | Out-Null
-curl.exe -fsSL "https://github.com/nemesis312/bc-herdr-subagents/archive/refs/heads/main.tar.gz" -o "$repo\repo.tar.gz"
-tar.exe -xzf "$repo\repo.tar.gz" -C $repo --strip-components 1
-Copy-Item -Recurse -Force "$repo\mods\subagents" $mods
-Get-Item "$mods\subagents\reader.ps1" -Stream Zone.Identifier -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force $repo
+$repo = $null
+$repo = & {
+  $ErrorActionPreference = "Stop"
+  $folder = Join-Path $env:TEMP "bc-herdr-subagents-$([guid]::NewGuid())"
+  New-Item -ItemType Directory $folder | Out-Null
+  curl.exe -fsSL "https://github.com/nemesis312/bc-herdr-subagents/archive/refs/heads/main.tar.gz" -o "$folder\repo.tar.gz"
+  if ($LASTEXITCODE -ne 0) { throw "The download failed." }
+  tar.exe -xzf "$folder\repo.tar.gz" -C $folder --strip-components 1
+  if ($LASTEXITCODE -ne 0) { throw "The download can't be unpacked." }
+  $folder
+}
+$repo
 ```
 
-Read the files before the copy. Herdr must have been opened once, so that its `mods` folder is there. If the folder `subagents` is already in it and isn't this mod, ask first.
+If that shows an error, stop there. Otherwise, before the second step:
 
-The `Get-Item` line should print nothing. If it prints something, the script is marked as downloaded. Once the person agrees, remove the mark from that one file, and change no policy:
+1. Read every file in `mods\subagents` of that folder, and its `keys.json`.
+2. Look in `.config\herdr-app\mods` in the person's home folder. Herdr must have been opened once, so that it's there. If it already has a folder `subagents`, the second step replaces its files. If that isn't this mod, ask what to do.
+3. Tell the person what is in [Watch out](#watch-out), and go on only if they agree.
+
+Then copy the mod and delete the download. In another PowerShell window, or if each command gets a new one, first set `$repo` to the folder that the first step printed, in single quotes.
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  if ([IO.Path]::GetFileName("$repo") -notlike "bc-herdr-subagents-*") { throw "Download it first, or set `$repo to the folder of the download." }
+  $mods = Join-Path $env:USERPROFILE ".config\herdr-app\mods"
+  if (-not (Test-Path -LiteralPath $mods)) { throw "Open Herdr once, and then do this step again." }
+  Copy-Item -Recurse -Force -LiteralPath "$repo\mods\subagents" $mods
+  Get-Item -LiteralPath "$mods\subagents\reader.ps1" -Stream Zone.Identifier -ErrorAction SilentlyContinue
+  Remove-Item -Recurse -Force -LiteralPath $repo
+}
+```
+
+It should print nothing. An error means that it stopped there. If it prints something about `Zone.Identifier`, the script is marked as downloaded. Once the person agrees, remove the mark from that one file, and change no policy:
 
 ```powershell
 Unblock-File -LiteralPath (Join-Path $env:USERPROFILE ".config\herdr-app\mods\subagents\reader.ps1")
@@ -138,13 +162,15 @@ One mod, no layout and no other mods. `mod.json` has `"place": "none"`, the pale
 | `head.js` | Section headings and small buttons |
 | `branch.svg`, `warning.svg`, `settings.svg`, `up.svg`, `down.svg` | The icons: 10 by 12, 12, 14, 12 and 12px, drawn in `currentColor` |
 
-- **From `herdr`:** `checking`, `closeOverlay`, `exec`, `focused`, `home`, `panes`, `props`, `readTextFile`, `run`, `settings`, `shared`, `setShared`, `theme`, `window`.
+- **From `herdr`:** `appHome`, `checking`, `closeOverlay`, `exec`, `focused`, `home`, `panes`, `props`, `readTextFile`, `run`, `settings`, `shared`, `setShared`, `terminals`, `theme`, `watchFolder`, `window`.
 - **Commands:** `pane.split {direction: "right", pane, mod: "subagents", props: {tab}}`, `pane.close {pane}`, `pane.focus {pane}`.
 - **Shared state:** `subagents.sections`, a list of `{id, on}` with the ids `agents`, `limits` and `usage`. Unknown ids are ignored, and missing ones go last, on.
 - **Drawing:** `PathBuilder` and `window.paint_path` for the lines, `.loop("opacity", …)` for the dot, `cx.write_to_clipboard` for Copy.
-- **Programs:** `/bin/sh -c <script>` through `exec`, with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. The scripts use `ps`, `tr`, `grep`, `awk`, `stat` and `tail`. Git is never run.
+- **Programs on macOS:** `/bin/sh -c <script>` through `exec`, with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. The scripts use `ps`, `tr`, `grep`, `awk`, `stat` and `tail`.
+- **Programs on Windows:** only `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, which runs `reader.ps1` with `-ExecutionPolicy RemoteSigned`. Before the first time, and after a failed one, it runs a single command that asks whether scripts are allowed.
+- Git is never run.
 
-**Timing.** A 500ms timer looks for the tab's Claude. Every 2 seconds it reads the session and the limits file. It does neither while the window is hidden or another tab is in front.
+**Timing.** A 500ms timer looks for the tab's Claude. Every 2 seconds it reads the session and the limits file. On Windows it reads the session only when one of its files changed or a branch is due, and otherwise once a minute. After each run it rests twice what the run took, and at least 1 second. It does none of this while the window is hidden or another tab is in front.
 
 **The optional plugin** is not part of the gallery copy, and nothing else needs it. It is a Claude Code plugin, `bc-plan-limits`, in the same repo, for Claude Code 2.1.333 or newer. The person installs it in a terminal:
 
@@ -165,9 +191,12 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 **Tell the person before adding it:**
 
 - **It runs programs:** `/bin/sh` with the macOS tools listed above, only to read. On Windows, PowerShell 5.1 with `reader.ps1`, allowed for that run only. It changes no policy, and if the person or their company chose to forbid scripts, it doesn't run.
-- **On Windows, PowerShell's event log gets several entries each time it starts,** with its command line. Those have only numbers: process numbers, times and sizes. No folders, names or IDs.
+- **On Windows, each read adds to Windows' own PowerShell log.**
+  - What the panel puts in it, on GitHub's Windows: about 12 KB for each start of PowerShell, with its command line. The panel's part of that has only numbers: process numbers, times and sizes. No folders, names or IDs.
+  - That log keeps 15 MB unless someone changed it, and drops the oldest entries when it's full. While Claude works without a pause, the panel can start PowerShell every 2 or 3 seconds. At that rate, the log is expected to fill in about an hour, which pushes out older entries, also those of other programs. That matters to someone who uses them, such as a company.
+  - Some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and its path, which usually has the user's name. That is how Windows describes it, and hasn't been tried here.
 - **It reads files outside its folder:** Claude Code's session list, transcripts, agent metadata and the plugin's file, all in `~/.claude`. To find branches, it also reads `.git` and `HEAD` in the working folders of the main session and of active agents, or in a folder above them. If `.git` is a file, it follows the folder that file names.
-- **It looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell.
+- **On macOS it looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell. On Windows it uses the process numbers that Herdr gives and, if those aren't enough, the number, parent and start time of every process. It never looks at their environment or command lines.
 - **It writes nothing in any of those places and makes no network requests.** Herdr keeps the section settings in its own shared state.
 - **macOS may ask once for each protected folder,** such as Documents, Desktop or Downloads. If the person refuses, only the branch is missing.
 - The panel shows task names, branch names and plan usage, which matters when sharing a screen.
@@ -176,11 +205,11 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 - macOS, or Windows 10 or 11 with Claude Code installed directly and not inside WSL. Claude Code's default folder, `~/.claude`.
 - Built against Herdr 0.1.21 and Claude Code 2.1.346. Claude Code doesn't document these files, so an update can break it.
-- The mod is called `subagents`. To rename it, also change `PANEL` in `tabs.js`, the `mods/subagents/` icon paths in `chart.js`, `plan.js`, `settings.js` and `head.js`, the palette entry in `mod.json`, and the key.
+- The mod is called `subagents`. To rename it, also change `PANEL` in `tabs.js`, the two `mods/subagents` paths in `main.js` (the one of `reader.ps1`, and the folder that the panel shows when Windows blocks it), the `mods/subagents/` icon paths in `chart.js`, `plan.js`, `settings.js` and `head.js`, the palette entry in `mod.json`, and the key.
 
 **How to read Claude Code's files:**
 
-- **Registry:** `~/.claude/sessions/<pid>.json` has `sessionId`, `startedAt` in milliseconds, `entrypoint` and `status` (`busy` while working). Match the process to the pane by `HC_TERMINAL_ID` in its environment, never by folder. `ps` prints the arguments first, and they can mention any terminal, so take them out. Keep the entries with `entrypoint` `cli`, and use the oldest: `claude -p` in the same terminal has the same ID. After `/clear`, former sessions are nested in the same file, so read only the top level.
+- **Registry:** `~/.claude/sessions/<pid>.json` has `sessionId`, `startedAt` in milliseconds, `entrypoint` and `status` (`busy` while working). Match the process to the pane by `HC_TERMINAL_ID` in its environment, never by folder. `ps` prints the arguments first, and they can mention any terminal, so take them out. On Windows, take the process in front from `terminals()`, and if it isn't a Claude, go up from each Claude through its parents to the terminal's own process. Keep the entries with `entrypoint` `cli`, and use the oldest: `claude -p` in the same terminal has the same ID. After `/clear`, former sessions are nested in the same file, so read only the top level.
 - **Transcripts:** `~/.claude/projects/*/<sessionId>.jsonl`, and `<sessionId>/subagents/agent-<id>.jsonl` beside it. They have one JSON object per line, and the last may be half written. After `/clear`, a running agent's transcript stays in the former session's folder until it ends.
 - **Agent metadata:** `agent-<id>.meta.json`, next to the agent's transcript, has `agentType`, `description`, `model`, `parentAgentId`, `finished`, `stoppedByUser` and `worktreeBranch`. An agent whose caller is missing goes under the main session.
 - **Tokens:** one message takes several lines with the same `message.id`, so a plain sum is too high. Keep the last `message.usage` of each ID, then add them up by `message.model`.
@@ -203,8 +232,10 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 
 **Limits:**
 
-- A run of the scripts has 10 seconds, with up to 4 reading at once. A branch lookup has 2 seconds, with up to 8 at once.
-- Branches are checked every 5 seconds, only for the main session and for working or quiet agents. After a refusal, or no answer twice in a row, the wait goes from 1 minute up to 5.
+- A run of the scripts has 10 seconds, with up to 4 reading at once. A branch lookup has 2 seconds, with up to 8 at once. On Windows one run does it all, and only folders that may not answer, such as those on the network, have a lookup of their own: 5 seconds, with up to 4 at once.
+- Branches are checked every 5 seconds on macOS and every 30 on Windows, only for the main session and for working or quiet agents. After a refusal, or no answer twice in a row, the wait goes from 1 minute up to 5.
+- On Windows, a repo whose `.git` data is on another computer or a network drive than the working folder shows no branch. Nor does one whose `.git` leads there through a link.
+- On a slower Windows PC, changes show later, because of the rest after each run. With runs of 3 seconds, a change takes up to 12.
 - A finished agent keeps the last branch seen. Reopening the panel forgets it, except for the branch name of a worktree.
 - Branch names are cut at 200 characters.
 - Plan limits change only after a reply, so they can look frozen in a long turn. With two accounts, the latest reply wins.

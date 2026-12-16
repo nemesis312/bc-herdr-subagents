@@ -84,7 +84,9 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 
 The collector sees every file's stamp in the `F` lines. If a file changed and kept an older time, so that the script took it for known, or if two files have the same mark, it finds out there. Then a second run follows at once and reads it. That also happens when a transcript is moved, as its mark stays the same, and it's rare. If the list doesn't fit in the 32,767 characters that Windows allows, files are read again instead.
 
-On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which can take less than an hour while Claude works without a pause, as then there is one every 2 or 3 s. `test/windows/log.js` measures it.
+On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which can take less than an hour while Claude works without a pause, as then there is one every 2 or 3 s. `test/windows/log.js` measures the size of each start and the log's own limit. The time to fill it is worked out from those, and nobody has seen it happen.
+
+With "script block logging" on, which some companies use, Windows may also log the script's text and its path, in the log "Microsoft-Windows-PowerShell/Operational". That hasn't been tried. It is off on GitHub's Windows, where the script's text wasn't logged.
 
 `staleFiles()` as a rule: read a transcript if it isn't in `known`, or if its stamp changed. But wait if it's over 20,000,000 bytes, `recent`, has the same identity, isn't smaller than before and its agent hasn't finished.
 
@@ -232,11 +234,11 @@ On Windows one run looks up several, and prints a `B` line for each, with the co
 
 | Code | | What the panel does |
 |---|---|---|
-| 6 | The folder may not answer: it is on the network or behind a symbolic link, or its `.git` file or `HEAD` is only in the cloud | Asks about it in a run of its own (`-Branch`), which is stopped after 5 s |
+| 6 | The folder may not answer: it is on the network, behind a symbolic link or behind a junction that can't be followed, or its `.git` file or `HEAD` is only in the cloud | Asks about it in a run of its own (`-Branch`), which is stopped after 5 s |
 
 The name has no control characters, as they would break the line. Windows says whether a drive is on the network without asking the network, so the first run never waits. If there are too many lookups, the rest have no line and are asked about again in the next run.
 
-Opening a folder of another computer sends it proof of who the user is. The only one the reader opens is an agent's own working folder, where the agent already is. Nothing that a repo says leads to another: not the path in a `.git` file, and not a link in place of `.git` or `HEAD`, or on the way to them. The script asks each link where it leads, without opening what is behind it, and follows it only on this computer. Otherwise the answer is no branch, at once. In a working folder on the network, no link is followed.
+Opening a folder of another computer sends it proof of who the user is. The only one the reader opens is an agent's own working folder, where the agent already is. Nothing that a repo says leads to another: not the path in a `.git` file, and not a link in place of `.git` or `HEAD`, or on the way to them. The script asks each link where it leads, without opening what is behind it, and follows it only on this computer. Otherwise the answer is no branch, at once. In a working folder on the network, no link is followed, and no junction either. A junction where a whole disk of this PC is mounted is a folder like any other. One that leads anywhere else without a usual path, such as `C:\...`, can't be followed: a repo that goes through it shows no branch, and a working folder behind it is looked up apart.
 
 ## Privacy
 

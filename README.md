@@ -8,16 +8,27 @@ A panel for the [Herdr](https://herdr.dev) desktop app that shows the subagents 
 
 *A real session: the one that built this version.*
 
+## Supported systems
+
+| System | |
+|---|---|
+| macOS | Supported |
+| Windows 10 and 11, with Claude Code installed directly on Windows | New. So far it has passed automatic tests on GitHub's Windows computers, with a stand-in for Herdr. It hasn't been checked yet on a real PC with Herdr |
+| Windows with Claude Code or Herdr inside WSL (Linux inside Windows) | Not yet. If Herdr is set to use WSL, the panel says so |
+| Linux, and Windows on ARM processors | Not tested |
+
+It was built against Herdr 0.1.21 and Claude Code 2.1.346.
+
 ## Install
 
-You need:
+On Windows without Node.js or Git, go to [Windows without Node.js](#windows-without-nodejs). Otherwise you need:
 
-- The Herdr desktop app on macOS. Built against version 0.1.21 and Claude Code 2.1.346.
+- The Herdr desktop app.
 - The `herdr-app` command. Check with `herdr-app status`, which must work while Herdr is open.
 - [Node.js](https://nodejs.org) 20 or newer, and Git.
 - Claude Code 2.1.333 or newer, only for the optional plugin that saves your plan limits (see [Plan limits plugin](#plan-limits-plugin)).
 
-With Herdr open, run:
+With Herdr open, run this in a terminal. On Windows, write `npm.cmd` instead of `npm`, as PowerShell refuses the short name on many PCs:
 
 ```sh
 git clone https://github.com/nemesis312/bc-herdr-subagents.git
@@ -27,12 +38,73 @@ npm run install-mods
 
 There are no packages to install first, and Herdr doesn't need a restart.
 
-The installer changes two things in `~/.config/herdr-app`:
+The installer changes two things in Herdr's folder. That is `.config/herdr-app` in your home folder, on Windows `%USERPROFILE%\.config\herdr-app`:
 
-1. Copies the mod to `mods/subagents`.
+1. Copies the mod to `mods/subagents`. If Windows marked the file `reader.ps1` as downloaded, it removes that mark from the copy, so that Windows lets it run.
 2. Saves a backup of `keys.json`, then adds `cmd-shift-a` to it, or `ctrl-shift-a` on Windows. If you already use that key, it is left alone and the installer says so.
 
 Once `keys.json` has been edited, Herdr no longer adds new default shortcuts to it.
+
+### Windows without Node.js
+
+You can ask Claude Code to do it: "Install this Herdr mod for me, following its RECIPE.md: https://github.com/nemesis312/bc-herdr-subagents". Or do it yourself, with nothing else to install:
+
+**1. Download it.** Open Herdr once, so that its folders are there. Then open PowerShell from the Start menu, paste this and press Enter. It only downloads, and prints the folder where the files are:
+
+```powershell
+$repo = $null
+$repo = & {
+  $ErrorActionPreference = "Stop"
+  $folder = Join-Path $env:TEMP "bc-herdr-subagents-$([guid]::NewGuid())"
+  New-Item -ItemType Directory $folder | Out-Null
+  curl.exe -fsSL "https://github.com/nemesis312/bc-herdr-subagents/archive/refs/heads/main.tar.gz" -o "$folder\repo.tar.gz"
+  if ($LASTEXITCODE -ne 0) { throw "The download failed." }
+  tar.exe -xzf "$folder\repo.tar.gz" -C $folder --strip-components 1
+  if ($LASTEXITCODE -ne 0) { throw "The download can't be unpacked." }
+  $folder
+}
+$repo
+```
+
+If you see an error in red, stop here: nothing was installed.
+
+**2. Look at the files, if you want.** They are in that folder, in `mods\subagents`. [Privacy](#privacy) says what they read. If you already have another mod called `subagents`, don't go on: the next step would replace its files.
+
+**3. Copy it to Herdr.** In the same window:
+
+```powershell
+& {
+  $ErrorActionPreference = "Stop"
+  if ([IO.Path]::GetFileName("$repo") -notlike "bc-herdr-subagents-*") { throw "Download it first, or set `$repo to the folder of the download." }
+  $mods = Join-Path $env:USERPROFILE ".config\herdr-app\mods"
+  if (-not (Test-Path -LiteralPath $mods)) { throw "Open Herdr once, and then do this step again." }
+  Copy-Item -Recurse -Force -LiteralPath "$repo\mods\subagents" $mods
+  Get-Item -LiteralPath "$mods\subagents\reader.ps1" -Stream Zone.Identifier -ErrorAction SilentlyContinue
+  Remove-Item -Recurse -Force -LiteralPath $repo
+}
+```
+
+It should print nothing. If it prints something about `Zone.Identifier`, Windows marked the file `reader.ps1` as downloaded and won't run it. This allows only that file:
+
+```powershell
+Unblock-File -LiteralPath (Join-Path $env:USERPROFILE ".config\herdr-app\mods\subagents\reader.ps1")
+```
+
+**4. Add the shortcut, if you want one.** Without it, the panel still opens from Herdr's command palette. This makes a copy of Herdr's shortcuts file and opens the original in Notepad:
+
+```powershell
+$keys = Join-Path $env:USERPROFILE ".config\herdr-app\keys.json"
+Copy-Item -LiteralPath $keys "$keys.before-subagents"
+notepad.exe $keys
+```
+
+If the file already has `ctrl-shift-a`, you use that shortcut for something else: close Notepad and leave it. Otherwise, add this line right below the one that says `"global": {`, and save:
+
+```json
+"ctrl-shift-a": "mod.open:subagents",
+```
+
+If `global` was empty, leave out the comma at the end.
 
 ## Use
 
@@ -54,7 +126,7 @@ Each agent's box has its model, effort, context and branch, for example `Sonnet 
 
 - Model, effort and context all come from the agent's last reply, so they change only when it replies again. Context is that reply's size in tokens, not a percentage.
 - A part that isn't known is left out: no effort, no branch, or no context right after a compaction. Before the first reply, the box says it is waiting for it.
-- The branch is the one in the agent's latest working folder. While an agent is working or quiet, it is checked again every few seconds. A finished agent keeps the last branch seen. Reopening the panel forgets it, except for agents with their own worktree.
+- The branch is the one in the agent's latest working folder. While an agent is working or quiet, it is checked again every few seconds, or every 30 on Windows. A finished agent keeps the last branch seen. Reopening the panel forgets it, except for agents with their own worktree.
 - Only agents that Claude Code runs in their own git worktree say "worktree" after the branch.
 - The main session shows the current branch of its folder.
 
@@ -87,20 +159,43 @@ Colors come from your Herdr theme.
 
 ### Limits
 
-- macOS only, and Claude Code only.
+- Claude Code only, on the [systems above](#supported-systems).
 - Sessions on remote machines aren't supported.
 - Claude Code must use its default folder, `~/.claude`.
 - It reads files that Claude Code doesn't document, so an update can break it. The panel then says "Can't read this session".
-- It refreshes every 2 seconds while its tab is visible. Very large transcripts can refresh less often.
+- On macOS it refreshes every 2 seconds while its tab is visible. On Windows it refreshes when something changes (see [On Windows](#on-windows)). Very large transcripts can refresh less often.
 - Plan limits change only after Claude replies, so they can look frozen during a long turn. Check the age next to them.
 - Accounts without plan limits, such as API keys, stay on "Waiting for Claude's next reply".
-- With two Claude accounts on one Mac, the account of the last reply is the one shown.
+- With two Claude accounts on one computer, the account of the last reply is the one shown.
 - If a setting moved Claude Code's plugin folder, the panel doesn't find the plugin's file. It looks in `~/.claude/plugins/data/bc-plan-limits-bc-herdr-subagents/`.
 - An agent that works in a repo other than its folder shows its folder's branch, or none.
 
 ### macOS asks about folders
 
 To read an agent's branch, Herdr opens the agent's working folder. macOS may ask once for each protected place, such as Documents, Desktop or Downloads. If you refuse, only the branch is missing: everything else keeps working.
+
+### On Windows
+
+**What runs.** Windows PowerShell 5.1, which is part of Windows, runs one file of this mod, `reader.ps1`. It only reads, and you can open it in Notepad. Windows normally refuses script files, so the panel allows this one each time it runs it. No setting on your PC changes. If you or your company chose to forbid scripts, the panel respects that.
+
+**Messages you may see,** and what to do:
+
+| Message | What to do |
+|---|---|
+| "The subagents panel doesn't support WSL yet." | Herdr is set to use WSL. The panel works only with Claude Code installed directly on Windows. Plan limits and the settings still work |
+| "This PC doesn't allow PowerShell scripts, so the panel can't read Claude Code's files." | You or your company chose this. On a company's PC, ask whoever manages it. The panel doesn't look for a way around |
+| "Windows blocked one of this panel's files because it was downloaded. To allow only that file:" | Follow the four steps below the message. They allow that one file and nothing else |
+| "Can't read this session." | Close the panel and open it again. If it stays, [report it](https://github.com/nemesis312/bc-herdr-subagents/issues) |
+
+**Speed.** The panel reads only when something changed, and otherwise once a minute. After each read it rests twice as long as the read took, so on a slow PC changes show later instead of keeping the PC busy. On GitHub's computers, with 4 processors, a read usually took between half a second and 1 second, and up to about 2 the first time. With reads of 1 second, a change should show within about 4 seconds, and with reads of 3 seconds, within 12.
+
+**Repos on another computer.** If the working folder is on this PC but the repo's data is on another computer or a network drive, the panel shows no branch. The same happens when a link in the repo leads there. The rest of the panel works.
+
+**Windows' own log.** Windows writes down each time PowerShell starts, in an event log called "Windows PowerShell". No program can switch that off for itself.
+
+- *Measured on GitHub's Windows:* each start adds about 12 KB. What the panel writes there is only numbers: no folders, names or session IDs. The log keeps 15 MB unless someone changed it, and then drops the oldest entries.
+- *Expected from that:* while Claude works without a pause, the panel can start PowerShell every 2 or 3 seconds, which fills the log in about an hour. Older entries, also those of other programs, are then gone. Most people never look at this log. If you or your company need it, make it larger or close the panel when you don't use it.
+- *Expected, but not tried:* some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and where it is, which usually includes your user name. Your prompts and Claude's answers aren't part of that text.
 
 ## Plan limits plugin
 
@@ -147,32 +242,41 @@ What it takes from them:
 - From the list of sessions: the session's ID, start time, kind and whether it is busy.
 - From a transcript: message IDs, model names, effort, token counts, whether it was compacted, times and tool names, plus the file name for Read, Edit, Write and NotebookEdit. Message IDs stay in the shell script that filters the transcript. Prompts, answers and commands never leave that script.
 - From agent metadata: the agent's type, its short task description, its model, its parent, whether it finished or was stopped, and its worktree branch name if it has one.
-- From a Claude process: only its Herdr terminal ID. The rest of the process's environment is never kept or logged.
+- From a Claude process, on macOS: only its Herdr terminal ID. The rest of the process's environment is never kept or logged.
+- From Windows' list of processes: their numbers, their parents' numbers and when they started, to find the Claude of the tab. Never their environment or what they were started with.
 
-It sends nothing anywhere.
+It sends nothing anywhere. On Windows, if an agent works in a folder of another computer, the panel opens that folder to find its branch, as the agent itself does. [Windows' own log](#on-windows) notes each read, without private details.
 
 What the plugin saves: one file, `~/.claude/plugins/data/bc-plan-limits-bc-herdr-subagents/plan-limits.json`, with a format version, the time of the reading, and for the 5-hour and weekly windows the percentage used and the reset time. It makes no network requests and doesn't slow Claude Code down. It stores no account, email, folder or session name.
 
 The panel shows task names, branch names and plan usage. Keep that in mind when you share your screen.
 
-Herdr mods are not sandboxed. This one runs `sh` with macOS's own tools, such as `ps`, `stat`, `grep`, `awk`, `tail` and `tr`, only to read.
+Herdr mods are not sandboxed. On macOS, this one runs `sh` with macOS's own tools, such as `ps`, `stat`, `grep`, `awk`, `tail` and `tr`, only to read. On Windows it runs PowerShell with [one file](mods/subagents/reader.ps1), also only to read.
 
 ## Update
+
+In the folder where you cloned it, with Herdr open. On Windows, write `npm.cmd` instead of `npm`:
 
 ```sh
 git pull
 npm run install-mods
 ```
 
+If you installed it [without Node.js](#windows-without-nodejs), do steps 1 to 3 again. The shortcut stays. Then close the panel and open it again.
+
 To update the plugin, see [Plan limits plugin](#plan-limits-plugin).
 
 ## Uninstall
 
+On Windows, `~` is your user folder. To open Herdr's folder, press Windows+R, paste `%USERPROFILE%\.config\herdr-app` and press Enter. Files ending in `.json` open in Notepad.
+
 1. Close the panel in every tab.
-2. Remove the `cmd-shift-a` line, or `ctrl-shift-a` on Windows, from `~/.config/herdr-app/keys.json`. The installer left backups next to it, named `keys.json.before-subagents-<time>`: delete them if you don't need them.
+2. Remove the `cmd-shift-a` line, or `ctrl-shift-a` on Windows, from `~/.config/herdr-app/keys.json`. Next to it are backups, named `keys.json.before-subagents` with or without a number after it: delete them if you don't need them.
 3. Delete `~/.config/herdr-app/mods/subagents`.
 4. Optional: with Herdr closed, remove the `subagents.sections` entry from `~/.config/herdr-app/shared.json`. It holds your section settings. Leaving it is harmless.
 5. If you installed the plugin, uninstall it as shown in [Plan limits plugin](#plan-limits-plugin).
+
+On Windows there is no script setting to undo. The entries in Windows' own log stay until newer ones replace them.
 
 ## Contributing
 

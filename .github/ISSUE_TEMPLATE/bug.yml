@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: Herdr and Claude Code versions, and operating system
-      placeholder: Herdr 0.1.21, Claude Code 2.1.346, macOS 26
+      placeholder: Herdr 0.1.21, Claude Code 2.1.346, macOS 26 or Windows 11
     validations:
       required: true
   - type: textarea
