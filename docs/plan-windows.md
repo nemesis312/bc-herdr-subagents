@@ -29,8 +29,10 @@ Claude Code inside WSL, which gets its own small release once it can be tested. 
 | Session and agent files look the same | Same fields as on the Mac, except that the agents seen had no `finished` or `worktreeBranch` yet |
 | `pidDomain` holds the computer's name | It is `win32:` and the name. The mod doesn't need it, so it never reads it |
 | Reading whole transcripts is fast enough | Measured on the PC with made-up data, counting PowerShell's start and 300 agents: 20 MB took 421 to 489 ms and 75 MB took 728 ms. PowerShell's start is about 155 ms of that, and the agents' small files about 85 |
+| The finished reader's refreshes are as fast as what was measured | On GitHub's 4 processors, with 300 agents, start included: 0.9 s when a 20 MB transcript changed, 1.3 s for 75 MB and 0.6 s when nothing did. On the same kind of machine the first measurement took 1.1 and 1.6 s, about twice as long as on the PC. The first load, which also reads the agents' transcripts, takes 1.3 and 1.6 s |
+| Calling a PowerShell function is slow | Some tenths of a millisecond each on GitHub's machine. Doing the work inside the loops made the refreshes up to 4 times as fast |
 
-Not known yet: the speed on slower PCs (this one has 32 processors). Also several Claude tabs at once, `finished` and worktrees on Windows, and how antivirus programs react to the reader.
+Not known yet: the reader's own speed on the PC, and on slower ones (this one has 32 processors). On one like GitHub's, a refresh passes 0.5 s. Also several Claude tabs at once, `finished` and worktrees on Windows, and how antivirus programs react to the reader. And what `procStart` looks like on Windows: Claude Code's program doesn't show it, so the reader compares `startedAt` with the time the process started.
 
 ## How it works
 
@@ -45,13 +47,13 @@ panel ─► reader ──┤                                        ├─► t
 1. **One reader per system, with the same output.** The printed lines are the contract. Parsing, drawing and settings don't know which system they are on.
 2. **macOS doesn't change.** Its scripts and its way of finding the session stay as they are, so this release can't break them.
 3. **Windows uses one read-only PowerShell 5.1 script, a file in the mod's folder.** Anyone can open and read it. It isn't encoded, downloads nothing and compiles nothing, because antivirus programs distrust that.
-4. **The session comes from `foreground.pid`.** If that isn't a Claude session, for example with a shell inside another, the reader goes up from each Claude process to the tab's own process. It compares start times, so a reused process number can't show the wrong session. It never reads another process's environment or memory.
+4. **The session comes from `foreground.pid`.** If that isn't a Claude session, for example with a shell inside another, the reader goes up from each Claude process to the tab's own process. It compares start times, so a reused process number can't show the wrong session: the process must have started before the session file says the session did, and every parent before its child. It never reads another process's environment or memory.
 5. **It opens files without locking them,** so Claude Code can go on writing, renaming and deleting them.
 6. **One PowerShell run per refresh, and only when something changed.** Herdr watches Claude Code's `sessions` and `projects` folders while the panel is visible, with a slow check in case a change is missed. Times and the "quiet" status move on without running anything.
-7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. Folders on network drives are asked separately, so one that doesn't answer can't hold up the rest.
+7. **Branches are looked up together, at most every 30 seconds** while agents work. A change of branch may take that long to show. An agent seen for the first time is looked up in that same run. Folders on the network, behind a symbolic link or kept only in the cloud are asked separately, so one that doesn't answer can't hold up the rest. A `.git` file can't send the reader to another computer.
 8. **v2's privacy rules hold.** Prompts, answers, commands and working folders stay inside the script, and error messages carry no paths.
 9. **The script is allowed for its own run only,** with PowerShell's `RemoteSigned` setting. Nothing on the PC changes. If a company's policy still forbids it, the panel says so and doesn't look for a way around.
-10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, on the PC where it was measured. The reader goes through the whole transcript line by line, the fastest of the four ways tried. It reads an agent's small file again only if it changed. Reading only what was added would save at most 160 ms at 20 MB, so it isn't worth the extra work now.
+10. **Speed on Windows:** first load under 3 s, and refreshes under 0.5 s for transcripts up to 20 MB, on the PC where it was measured. The reader goes through the whole transcript line by line, the fastest of the four ways tried. It reads an agent's small file again only if it changed. What it must know goes in its command line, so it writes no file. Reading only what was added would save at most 160 ms at 20 MB, so it isn't worth the extra work now.
 
 ### What the panel says
 
@@ -80,13 +82,13 @@ Points are in brackets. Total: 28.
 
 ### 3. The Windows reader [8]
 
-- [ ] Gives the same results as the macOS reader for the same sessions: agents, status, model, effort, context, tokens and compactions.
-- [ ] Reads files that are being written, renamed or deleted, and half-written lines.
-- [ ] Accents, emoji, spaces, quotes and paths longer than 260 characters work, and so do sessions with 300 agents.
-- [ ] Branches are right in a repo, a subfolder, a submodule and a worktree, with `C:\`, `C:/` and relative `gitdir:` lines.
-- [ ] A network folder that doesn't answer doesn't hold up the rest.
-- [ ] It works with Windows' default settings, and each reason it can be blocked gives the right message.
-- [ ] A test proves that no prompt, working folder or computer name leaves the script.
+- [x] Gives the same results as the macOS reader for the same sessions: agents, status, model, effort, context, tokens and compactions.
+- [x] Reads files that are being written, renamed or deleted, and half-written lines.
+- [x] Accents, emoji, spaces, quotes and paths longer than 260 characters work, and so do sessions with 300 agents.
+- [x] Branches are right in a repo, a subfolder, a submodule and a worktree, with `C:\`, `C:/` and relative `gitdir:` lines.
+- [x] A network folder that doesn't answer doesn't hold up the rest.
+- [x] It works with Windows' default settings, and it tells apart each reason it can be blocked. The messages are in task 5.
+- [x] A test proves that no prompt, working folder or computer name leaves the script.
 
 ### 4. Find the session and refresh [5]
 
@@ -105,7 +107,7 @@ Points are in brackets. Total: 28.
 
 ### 6. Automated tests, review and documentation [3]
 
-- [ ] GitHub runs the tests on Windows too, with PowerShell 5.1 and Windows' default script setting.
+- [x] GitHub runs the tests on Windows too, with PowerShell 5.1 and Windows' default script setting. Done in task 3.
 - [ ] Code review and security review, with their findings fixed.
 - [ ] README and RECIPE: supported systems, shortcut, what runs on Windows, and that WSL isn't supported yet.
 
