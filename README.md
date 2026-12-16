@@ -13,11 +13,23 @@ A panel for the [Herdr](https://herdr.dev) desktop app that shows the subagents 
 | System | |
 |---|---|
 | macOS | Supported |
-| Windows 10 and 11, with Claude Code installed directly on Windows | New. So far it has passed automatic tests on GitHub's Windows computers, with a stand-in for Herdr. It hasn't been checked yet on a real PC with Herdr |
+| Windows 10 and 11, with Claude Code installed directly on Windows | New. Tried on one real PC with Windows 11, and tested automatically on GitHub's Windows computers with a stand-in for Herdr. See [what was checked](#what-was-checked-on-windows) |
 | Windows with Claude Code or Herdr inside WSL (Linux inside Windows) | Not yet. If Herdr is set to use WSL, the panel says so |
 | Linux, and Windows on ARM processors | Not tested |
 
 It was built against Herdr 0.1.21 and Claude Code 2.1.346.
+
+### What was checked on Windows
+
+On a PC with Windows 11 Home, Windows PowerShell 5.1, Claude Code 2.1.345 and herdr-core 0.1.23, with the version `9d91b45` of this mod:
+
+- The panel was installed with a real download of that exact version. The shortcut opened and closed it.
+- Two subagents appeared within about 3 seconds, and changed to Done. Model, effort, context and branch matched Claude Code.
+- Two tabs each showed their own session. The light and the dark theme looked right.
+- No console windows flashed, and Windows Security stayed quiet.
+- The plan limits plugin was installed, after installing Git, and the panel showed its numbers.
+
+Not tried on a real PC yet: the two steps of [Windows without Node.js](#windows-without-nodejs) as they are written here, removing the panel or the plugin, a file that Windows marked as downloaded, an agent in a worktree, 30 minutes of constant use, how often it reads while Claude is idle, and everything that changed after that version, such as how often it reads while Claude works.
 
 ## Install
 
@@ -46,6 +58,8 @@ The installer changes two things in Herdr's folder. That is `.config/herdr-app` 
 Once `keys.json` has been edited, Herdr no longer adds new default shortcuts to it.
 
 ### Windows without Node.js
+
+The panel needs neither Node.js nor Git. Only the optional [plan limits plugin](#plan-limits-plugin) needs Git.
 
 You can ask Claude Code to do it: "Install this Herdr mod for me, following its RECIPE.md: https://github.com/nemesis312/bc-herdr-subagents". Or do it yourself, with nothing else to install:
 
@@ -189,21 +203,23 @@ To read an agent's branch, Herdr opens the agent's working folder. macOS may ask
 | "Windows blocked one of this panel's files because it was downloaded. To allow only that file:" | Follow the four steps below the message. They allow that one file and nothing else |
 | "Can't read this session." | Close the panel and open it again. If it stays, [report it](https://github.com/nemesis312/bc-herdr-subagents/issues) |
 
-**Speed.** The panel reads only when something changed, and otherwise once a minute. After each read it rests twice as long as the read took, so on a slow PC changes show later instead of keeping the PC busy. On GitHub's computers, with 4 processors, a read usually took between half a second and 1 second, and up to about 2 the first time. With reads of 1 second, a change should show within about 4 seconds, and with reads of 3 seconds, within 12.
+**Speed.** The panel reads only when something changed, and otherwise once a minute. After each read it rests twice as long as the read took, so on a slow PC changes show later instead of keeping the PC busy. On GitHub's computers, with 4 processors, a read usually took between half a second and 1 second, and up to about 2 the first time. It also rests at least 5 seconds, so that it doesn't fill [Windows' own log](#on-windows) too soon. The first change after a pause shows at once. While Claude works without a pause, a change should show within about 6 seconds, or 7 with reads of 1 second and 12 with reads of 3. Opening the panel, switching tabs and loading a large session don't wait for those 5 seconds.
 
 **Repos on another computer.** If the working folder is on this PC but the repo's data is on another computer or a network drive, the panel shows no branch. The same happens when a link in the repo leads there. The rest of the panel works.
 
 **Windows' own log.** Windows writes down each time PowerShell starts, in an event log called "Windows PowerShell". No program can switch that off for itself.
 
 - *Measured on GitHub's Windows:* each start adds about 12 KB. What the panel writes there is only numbers: no folders, names or session IDs. The log keeps 15 MB unless someone changed it, and then drops the oldest entries.
-- *Expected from that:* while Claude works without a pause, the panel can start PowerShell every 1.5 to 3 seconds, which fills the log in 30 to 60 minutes of constant work. Older entries, also those of other programs, are then gone. Most people never look at this log. If you or your company need it, make it larger or close the panel when you don't use it.
+- *Expected from that:* while Claude works without a pause, the panel starts PowerShell about every 6 seconds, which fills the log in about 2 hours of constant work. Older entries, also those of other programs, are then gone. Most people never look at this log. If you or your company need it, make it larger or close the panel when you don't use it.
 - *Expected, but not tried:* some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and where it is, which usually includes your user name. Your prompts and Claude's answers aren't part of that text.
 
 ## Plan limits plugin
 
 An optional Claude Code plugin, `bc-plan-limits`, saves your limits to a small file that the panel reads. Everything else in the panel works without it. It needs Claude Code 2.1.333 or newer.
 
-Install it in a terminal:
+**On Windows it needs Git,** because Claude Code downloads the plugin with it. Without Git, the command below stops with "Failed to clone marketplace repository: Command 'git' not found". Install it in PowerShell with `winget install --id Git.Git -e --source winget`, and then open a new PowerShell window, as the old one doesn't find it.
+
+Install the plugin in a terminal:
 
 ```sh
 claude plugin install bc-plan-limits --marketplace nemesis312/bc-herdr-subagents

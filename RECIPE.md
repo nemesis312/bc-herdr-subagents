@@ -63,7 +63,7 @@ The main session is "Working", with its current tool, while Claude Code says it 
 
 **Without a session to show,** the Agents section says one of these, and the other sections and settings still work:
 
-- "Loading…", also while a session too big for one read is read in parts on Windows.
+- "Loading…", also while a session too big for one read is read in parts for the first time.
 - "No Claude Code session in this tab."
 - "This Claude runs on another machine, which isn't supported yet."
 - "Can't read this session."
@@ -75,7 +75,7 @@ The main session is "Working", with its current tool, while Claude Code says it 
 
 | Situation | What it says |
 |---|---|
-| No plugin file | "Run this in a terminal to see your plan limits here. Then start a new Claude Code session, or type /reload-plugins in an open one.", and the install command with a Copy button, which says "Copied" for 2 seconds |
+| No plugin file | "Run this in a terminal to see your plan limits here. Then start a new Claude Code session, or type /reload-plugins in an open one.", and the install command with a Copy button, which says "Copied" for 2 seconds. On Windows the text ends with "The command needs Git." |
 | No reading yet, or one dated over a minute in the future | "Waiting for Claude's next reply. Accounts without plan limits, such as API keys, stay like this." |
 | 90% used or more | The bar turns `blocked`, with a warning icon and "Nearly used up, 6% remaining" |
 | 100% used | The same, with "Used up" |
@@ -92,7 +92,7 @@ To add these files as they are, copy `mods/subagents` to `~/.config/herdr-app/mo
 
 `keys.json` has two keys in `global`, both `"mod.open:subagents"`: `cmd-shift-a` for macOS and `ctrl-shift-a` for Windows. The file has both because a mod has one `keys.json` for every system. **Don't merge it whole: add only the key of the person's own system.** `ctrl-shift-a` works on a Mac too, so someone there who gets both also opens and closes the panel with `ctrl-shift-a`, and programs in the terminal no longer receive that key. If both were added, remove the other system's line. Ask before replacing a key the person already uses.
 
-**On Windows,** Node and Git aren't needed. Copy every file of `mods/subagents`, also `reader.ps1`: without it the panel can't read anything. Download with a program, not with a browser, as Windows marks what a browser downloads and then refuses to run that script. There are two steps in PowerShell, with reading and asking between them.
+**On Windows,** Node and Git aren't needed for the panel. Only the optional plugin needs Git (see [the plugin's command](#watch-out)). Copy every file of `mods/subagents`, also `reader.ps1`: without it the panel can't read anything. Download with a program, not with a browser, as Windows marks what a browser downloads and then refuses to run that script. There are two steps in PowerShell, with reading and asking between them.
 
 First, download to a new folder. This installs nothing, and prints the folder:
 
@@ -170,7 +170,7 @@ One mod, no layout and no other mods. `mod.json` has `"place": "none"`, the pale
 - **Programs on Windows:** only `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, which runs `reader.ps1` with `-ExecutionPolicy RemoteSigned`. Before the first time, and after a failed one, it runs a single command that asks whether scripts are allowed.
 - Git is never run.
 
-**Timing.** A 500ms timer looks for the tab's Claude. Every 2 seconds it reads the session and the limits file. On Windows it reads the session only when one of its files changed or a branch is due, and otherwise once a minute. After each run it rests twice what the run took, and at least 1 second. It does none of this while the window is hidden or another tab is in front.
+**Timing.** A 500ms timer looks for the tab's Claude. Every 2 seconds it reads the session and the limits file. On Windows it reads the session only when one of its files changed or a branch is due, and otherwise once a minute. After each run it rests twice what the run took, and at least 5 seconds. That is 1 second instead of 5 when the panel is shown again or another Claude comes in front, for a load in parts, after the first two failures in a row, when no Claude was found, and, at most once every 30 seconds, when the process in front or Claude's file in `sessions` changes. It does none of this while the window is hidden or another tab is in front.
 
 **The optional plugin** is not part of the gallery copy, and nothing else needs it. It is a Claude Code plugin, `bc-plan-limits`, in the same repo, for Claude Code 2.1.333 or newer. The person installs it in a terminal:
 
@@ -193,8 +193,9 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - **It runs programs:** `/bin/sh` with the macOS tools listed above, only to read. On Windows, PowerShell 5.1 with `reader.ps1`, allowed for that run only. It changes no policy, and if the person or their company chose to forbid scripts, it doesn't run.
 - **On Windows, each read adds to Windows' own PowerShell log.**
   - What the panel puts in it, on GitHub's Windows: about 12 KB for each start of PowerShell, with its command line. The panel's part of that has only numbers: process numbers, times and sizes. No folders, names or IDs.
-  - That log keeps 15 MB unless someone changed it, and drops the oldest entries when it's full. While Claude works without a pause, the panel can start PowerShell every 1.5 to 3 seconds. At that rate, the log is expected to fill in 30 to 60 minutes of constant work, which pushes out older entries, also those of other programs. That matters to someone who uses them, such as a company.
+  - That log keeps 15 MB unless someone changed it, and drops the oldest entries when it's full. While Claude works without a pause, the panel starts PowerShell about every 6 seconds. At that rate, the log is expected to fill in about 2 hours of constant work, which pushes out older entries, also those of other programs. That matters to someone who uses them, such as a company.
   - Some companies switch on "script block logging". Windows may then also log the text of `reader.ps1` and its path, which usually has the user's name. That is how Windows describes it, and hasn't been tried here.
+- **On Windows, the plan limits plugin needs Git,** as Claude Code clones this repo to install it. Without it, the install command stops with "Failed to clone marketplace repository: Command 'git' not found". If the person agrees, install it with `winget install --id Git.Git -e --source winget` and go on in a new PowerShell window. The panel itself doesn't need it.
 - **It reads files outside its folder:** Claude Code's session list, transcripts, agent metadata and the plugin's file, all in `~/.claude`. To find branches, it also reads `.git` and `HEAD` in the working folders of the main session and of active agents, or in a folder above them. If `.git` is a file, it follows the folder that file names.
 - **On macOS it looks at the environment of Claude's processes** with `ps`, to match each one to its Herdr terminal. The comparison stays in the shell. On Windows it uses the process numbers that Herdr gives and, if those aren't enough, the number, parent and start time of every process. It never looks at their environment or command lines.
 - **It writes nothing in any of those places and makes no network requests,** with one exception on Windows: if an agent works in a folder of another computer, the panel opens that folder to find its branch, as the agent itself does. Herdr keeps the section settings in its own shared state.
@@ -223,7 +224,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - Filter in the shell. Transcripts can add up to hundreds of MB, and only token counts, times, effort, model and tool names, and that file name may leave the script. Working folders never do. Parse the JSON structure: text in a message can imitate a token count.
 - The `awk` of macOS gets slower with the square of a line's length when it replaces, joins or takes single characters. Lines can have megabytes, so take pieces of 1,000 characters.
 - Project folders start with `-`, so keep `./` before their paths. Validate IDs, and pass them as arguments.
-- If the files can't be understood, say so instead of showing zeros. A failed run keeps the last good result, and the message appears on the third in a row. On Windows, a run that had no time for everything isn't a failure as long as it read something new.
+- If the files can't be understood, say so instead of showing zeros. A failed run keeps the last good result, and the message appears on the third in a row. A run that had no time for everything isn't a failure as long as it read something new: on Windows always, and on macOS during the first load of a session.
 - Read a transcript again only when its size, time or inode changes. One over 20 MB that is growing is read at most every 10 seconds.
 - `init`'s own argument doesn't hold the props. Call `props()`.
 - Herdr gives the panel's size in window pixels. Divide it by `settings().zoom`.
@@ -235,7 +236,7 @@ When a turn of the main session ends with an answer, it saves `~/.claude/plugins
 - A run of the scripts has 10 seconds, with up to 4 reading at once. A branch lookup has 2 seconds, with up to 8 at once. On Windows one run does it all, and only folders that may not answer, such as those on the network, have a lookup of their own: 5 seconds, with up to 4 at once.
 - Branches are checked every 5 seconds on macOS and every 30 on Windows, only for the main session and for working or quiet agents. After a refusal, or no answer twice in a row, the wait goes from 1 minute up to 5.
 - On Windows, a repo whose `.git` data is on another computer or a network drive than the working folder shows no branch. Nor does one whose `.git` leads there through a link.
-- On a slower Windows PC, changes show later, because of the rest after each run. With runs of 3 seconds, a change takes up to 12.
+- On Windows, the first change after a pause shows at once. During constant work, changes show within about 6 seconds because of the rest after each run, and later on a slower PC: with runs of 3 seconds, within 12.
 - A finished agent keeps the last branch seen. Reopening the panel forgets it, except for the branch name of a worktree.
 - Branch names are cut at 200 characters.
 - Plan limits change only after a reply, so they can look frozen in a long turn. With two accounts, the latest reply wins.

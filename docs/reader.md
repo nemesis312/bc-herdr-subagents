@@ -22,7 +22,7 @@ It gets:
 | `session` | The session ID of the last refresh, or `""` |
 | `known` | For each transcript already read, by path: `{ stamp, size, inode, recent }`. `recent` is true if it was read less than 10 s ago |
 | `timeLeft()` | Milliseconds until this refresh must be over. It is the `timeout` of each run |
-| `owed` | After an `unfinished` refresh, the paths of the transcripts that none has read since the first of them, or null. A reader must give each its turn. The macOS one reads everything each time, so it doesn't need it |
+| `owed` | After an `unfinished` refresh, the paths of the transcripts that none has read since the first of them, or null. A reader must give each its turn. The macOS one tries all of them each time, so it doesn't need it |
 
 It gives:
 
@@ -32,11 +32,17 @@ It gives:
 | `metas`, `transcripts` | What `parseList()` makes of the `A` and `F` lines **of that session**, also right after `/clear`. Without `transcripts`, the session is known but its files couldn't be listed |
 | `fresh`, `failed` | What `parseRead()` makes of the `T`, `U` and `E` lines, for exactly the transcripts that `staleFiles()` picks |
 | `incomplete` | True if a run failed and others didn't. What they read is kept, and the refresh counts as a failure |
-| `unfinished` | True if nothing failed, but there wasn't time for every transcript. What was read is kept, and the next refresh goes on. Only Windows' reader says so |
+| `unfinished` | True if nothing failed, but there wasn't time for every transcript. What was read is kept, and the next refresh goes on. The macOS reader says so only on the [first load](#the-first-load-on-macos) of a session |
 
 It rejects if nothing could be read. Every complete `meta.json` has its `fields` each time: a reader that doesn't read unchanged ones again must remember what they said.
 
 `branches` never holds up a refresh. `follow(live)` gets `[id, transcript path]` of every agent whose branch may change, the main session being `main`, and returns at once. `of(id)` is the last branch seen, or null. `forget("main")` is called when the session changes. When to look is the reader's business: `Branches` in `branches.js` is for folders that are asked about separately.
+
+### The first load on macOS
+
+`READ` runs in up to 4 processes at once, and Herdr gives nothing of one that had no time for all its files. So until every transcript of a session has been read once, each process gets at most 100 MB at a time, or a single larger file, one part after another until the 9.5 s of the refresh are over. If time is all that was missing, the refresh is `unfinished`: the panel says "Loading…", and the next one, 2 s after at the latest, reads the rest. If a read fails for another reason, or a refresh reads nothing that was still owed, it fails as always.
+
+After that, nothing is split, and a refresh without time for everything is `incomplete`, a failure.
 
 ### How one run per refresh fits (Windows)
 
@@ -52,7 +58,7 @@ reader.problem // null, "forbidden", "marked" or "failed"
 - The reader remembers what each `meta.json` said, with its stamp, and the script prints an `A` line only for those that changed. One changed in the last 2 seconds is read again, as its time is in whole seconds.
 - `follow()` only notes who to ask about. The next run looks them up, if 30 s have passed. A transcript that is new to the script is looked up in the same run, so the first one already has the branches.
 - What the script needs to know goes in its command line, as Herdr's `exec` has no standard input and no file is written. Windows logs that line, so it has [only numbers, and few](#what-windows-logs).
-- If there isn't time for every transcript, it reads the smallest ones and prints `I`. The largest one still owed goes first in the next run, so it gets its turn also while smaller ones keep changing. The next run goes on, after the usual rest. Until each has been read once the panel says "Loading…", or keeps what it showed of this session before. Such a run isn't a failure if it read a file that was still owed. Each file counts once until all are read, so a run that only reads a growing file again does count as a failure.
+- If there isn't time for every transcript, it reads the smallest ones and prints `I`. The largest one still owed goes first in the next run, so it gets its turn also while smaller ones keep changing. The next run goes on, after the [short rest](#when-it-runs-on-windows). Until each has been read once the panel says "Loading…", or keeps what it showed of this session before. Such a run isn't a failure if it read a file that was still owed. Each file counts once until all are read, so a run that only reads a growing file again does count as a failure.
 - A branch that was looked up in a run of its own is shown when that ends, within half a second and with no other run. The panel asks the collector for it (`withBranches()`).
 
 `problem` says why the last run couldn't read anything:
@@ -88,7 +94,7 @@ What identifies a file is its mark: the last 10 digits of its creation time, the
 
 The collector sees every file's stamp in the `F` lines. If a file changed and kept an older time, so that the script took it for known, or if two files have the same mark, it finds out there. Then a second run follows at once and reads it. That also happens when a transcript is moved, as its mark stays the same, and it's rare. If the list doesn't fit in the 32,767 characters that Windows allows, files are read again instead.
 
-On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which takes 30 to 60 minutes of constant work, as then there is one every 1.5 to 3 s. `test/windows/log.js` measures the size of each start and the log's own limit. The time to fill it is worked out from those, and nobody has seen it happen.
+On GitHub's Windows, each start takes about 12 KB of that log, also with 300 agents: 8 entries with a command line of 254 characters. With paths and IDs in it, 300 agents took about 514 KB and 19,700 characters. The log is 15 MB by default, and drops the oldest entries when it's full. So about 1,300 starts fill it, which takes about 2 hours of constant work, as then there is one every 5.5 to 6 s. On a PC where a run takes 3 s there is one every 9 s, and it takes over 3 hours. `watch.test.js` counts the starts, also if Claude wrote in `sessions` all the time: at least an hour and a half. `test/windows/log.js` measures the size of each start and the log's own limit. The time to fill it is worked out from those, and nobody has seen it happen.
 
 With "script block logging" on, which some companies use, Windows may also log the script's text and its path, in the log "Microsoft-Windows-PowerShell/Operational". That hasn't been tried. It is off on GitHub's Windows, where the script's text wasn't logged.
 
@@ -109,17 +115,25 @@ On macOS the panel refreshes every 2 seconds. On Windows `watch.js` decides, bec
 | The last run had no time for everything | As long as each one reads something that was still owed |
 | The last run failed | Twice more. After that, only for the reasons above, and if `problem` says why, only once a minute or when the panel is shown |
 
-Whatever the reason, it first rests twice what the last run took, and at least 1 s. The reader therefore takes at most a third of the time, on any PC:
+Whatever the reason, it first rests twice what the last run took, and at least 5 s. The reader therefore takes at most a third of the time, on any PC. The first change after a longer pause starts a run at once, so it shows in about 1 s, or 1.5 on a PC like GitHub's. During constant work:
 
 | A run takes | A change shows within | Typically |
 |---|---|---|
-| 0.4 s, the estimate for the PC that was measured | 1.8 s | 1.1 s |
-| 0.9 s, GitHub's | 3.8 s | 2.4 s |
+| 0.4 s, the estimate for the PC that was measured | 5.8 s | 3.1 s |
+| 0.9 s, GitHub's | 6.8 s | 3.9 s |
 | 3 s | 12 s | 7.5 s |
 
 These come from the made-up PC of `watch.test.js`, with Claude writing 10 times a second. A run that hangs is stopped after 9.5 s, and then rests 19.
 
-A transcript over 20 MB is read every 10 s. A change in it starts a run only once those have passed, so it shows up to 10 s later plus the run. The collector says in `left` what its last run couldn't read: whether something failed, whether the next run can go on, and when a big transcript's time comes. That is how its last change is never left out.
+It rests only 1 s, though still twice what the last run took, when the person is waiting for something to appear:
+
+- The panel is shown again, shows another Claude of the same tab, or can watch a folder that it couldn't before.
+- A load goes on in parts.
+- A run failed, for the two tries after it.
+- The last run found no Claude. Its file in `sessions` may come a moment after the panel.
+- Another process is in front, or a file changed in `sessions` that may be about this terminal. There may be another session, as after `/clear`. This counts at most once every 30 s, as nobody has seen yet how often these change. A second one sooner than that waits for the long rest.
+
+A transcript over 20 MB is read every 10 s. A change in it starts a run only once those have passed, so it shows up to 10 s later plus the run. If smaller files change too, the run may first have to rest, up to 5 s more. The collector says in `left` what its last run couldn't read: whether something failed, whether the next run can go on, and when a big transcript's time comes. That is how its last change is never left out.
 
 Times, and an agent that becomes quiet, only need the panel to draw again, which it does every 2 s.
 
