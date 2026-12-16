@@ -1,6 +1,5 @@
-// Looks up the branch of each agent's folder, apart from everything else: nothing waits for it. No Herdr imports, so
-// Node can test it.
-import { BRANCH } from "./script.js";
+// Looks up the branch of each agent's folder, apart from everything else: nothing waits for it. For a reader that can
+// ask about one folder at a time. No Herdr imports, so Node can test it.
 
 const LIMIT_MS = 2000;
 const AGAIN_MS = 5000; // Someone can switch branches without Claude, so a quiet transcript says nothing.
@@ -13,9 +12,9 @@ const LONGEST_NAME = 200;
 export const branchName = (raw) => [...(raw ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")].slice(0, LONGEST_NAME).join("").trim() || null;
 
 export class Branches {
-  constructor({ exec, home, now }) {
-    this.exec = exec;
-    this.home = home;
+  /** `ask(path, { timeout })` runs a lookup for one transcript, and gives its exit code and what it printed. */
+  constructor({ ask, now }) {
+    this.ask = ask;
     this.now = now;
     this.all = new Map(); // agent ID -> { name, run, at, wait, silent, failures }. By ID, because /clear moves transcripts.
   }
@@ -52,7 +51,7 @@ export class Branches {
     entry.wait = AGAIN_MS;
     let result;
     // Each has its own process, so one that waits doesn't hold up the others.
-    try { result = await this.exec("/bin/sh", ["-c", BRANCH, "subagents", this.home, path], { timeout: LIMIT_MS }); } catch { /* It took too long. */ }
+    try { result = await this.ask(path, { timeout: LIMIT_MS }); } catch { /* It took too long. */ }
     if (entry.run !== run) return;
     if (this.now() - run.at > LIMIT_MS) return this.noAnswer(entry);
     if (result?.code === 4) return this.backOff(entry);

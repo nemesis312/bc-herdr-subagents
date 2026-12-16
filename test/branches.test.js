@@ -1,15 +1,17 @@
-// Branch lookups: the real script in temporary folders, and when it runs with a made-up clock.
+// Branch lookups: the real ones in temporary folders, and when they run with a made-up clock. What only one reader can be
+// asked is in its own file, such as reader-mac.test.js.
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, parse } from "node:path";
 import test, { afterEach, beforeEach } from "node:test";
 import { Branches, branchName } from "../mods/subagents/branches.js";
 import { Collector } from "../mods/subagents/collect.js";
+import { MacReader } from "../mods/subagents/reader-mac.js";
 import { BRANCH, LIST } from "../mods/subagents/script.js";
+import { CANT_LOCK, NAMES, lock, lookUp, unlock } from "./system-mac.js";
 
-const ROOT = process.getuid() === 0 && "root can read everything";
 const SECRET = "s3cret-folder";
 const TRANSCRIPT = "./-p/session.jsonl";
 
@@ -24,16 +26,14 @@ function write(path, content) {
   return file;
 }
 const folder = (path) => { mkdirSync(join(home, path), { recursive: true }); return join(home, path); };
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const line = (entry) => JSON.stringify(entry) + "\n";
 const transcript = (...content) => write(".claude/projects/-p/session.jsonl", content.join(""));
 const head = (path, content = "ref: refs/heads/main\n") => write(`${path}/HEAD`, content);
 
-const run = (env = process.env) => new Promise((done) => execFile("/bin/sh", ["-c", BRANCH, "subagents", home, TRANSCRIPT], { timeout: 5000, env }, (error, stdout, stderr) =>
-  done({ code: error ? error.code : 0, stdout, stderr })));
+const run = () => lookUp(home, TRANSCRIPT);
 /** What the script says for an agent in that folder. */
 async function look(path) {
-  transcript(line({ type: "user", cwd: path.startsWith("/") ? path : join(home, path) }));
+  transcript(line({ type: "user", cwd: isAbsolute(path) ? path : join(home, path) }));
   const { code, stdout, stderr } = await run();
   assert.equal(stderr, "");
   return code || stdout.replace(/\n$/, "");
@@ -51,8 +51,7 @@ test("a repo, a subfolder, a submodule and a worktree", async () => {
   write("repo/sub/.git", "gitdir: ../.git/modules/sub");
   write("crlf/.git", "gitdir: ../repo/.git/modules/sub\r\n");
   folder("repo/empty/.git");
-  symlinkSync(join(home, "repo/src"), join(home, "link"));
-  const cases = { repo: "main", "repo/src/deep": "main", wt: "fix/a-b", "wt/src": "fix/a-b", wt2: "fix/a-b", "repo/sub": "sub", crlf: "sub", "repo/empty": "main", link: "main" };
+  const cases = { repo: "main", "repo/src/deep": "main", wt: "fix/a-b", "wt/src": "fix/a-b", wt2: "fix/a-b", "repo/sub": "sub", crlf: "sub", "repo/empty": "main" };
   for (const [path, branch] of Object.entries(cases)) assert.equal(await look(path), branch, path);
 });
 
@@ -71,7 +70,7 @@ test("the same answer as git", { skip: !hasGit() && "no git here" }, async () =>
 function hasGit() { try { execFileSync("git", ["--version"]); return true; } catch { return false; } }
 
 test("folders with spaces, quotes, backslashes and accents", async () => {
-  for (const name of ["my app", `it's "q"`, "a\\b\\", "\\n", "ñandú é", "$(touch x) `id` *", "-n", " x "]) {
+  for (const name of NAMES) {
     head(`${name}/.git`, `ref: refs/heads/b-${name}\n`);
     assert.equal(await look(name), `b-${name}`, name);
     write(`wt-${name}/.git`, `gitdir: ../${name}/.git\n`);
@@ -82,7 +81,7 @@ test("folders with spaces, quotes, backslashes and accents", async () => {
 test("no branch on a detached HEAD, outside a repo, with reftable, or when something is gone", async () => {
   folder("none/src");
   assert.equal(await look("none/src"), "");
-  assert.equal(await look("/"), "");
+  assert.equal(await look(parse(home).root), "");
   for (const [name, content] of Object.entries({ detached: `${"a1b2".repeat(10)}\n`, reftable: "ref: refs/heads/.invalid\n", tag: "ref: refs/tags/v1\n", nothing: "ref: refs/heads/\n" })) {
     head(`${name}/.git`, content);
     assert.equal(await look(name), "", name);
@@ -94,24 +93,13 @@ test("no branch on a detached HEAD, outside a repo, with reftable, or when somet
   assert.equal(await look("wt"), "", "a worktree whose data was deleted");
 });
 
-test("only regular files are read", async () => {
-  folder("fifo/.git");
-  folder("dir/.git/HEAD");
-  execFileSync("mkfifo", [join(home, "fifo/.git/HEAD")]);
-  assert.equal(await look("fifo"), "");
-  assert.equal(await look("dir"), "");
-  folder("fifo2");
-  execFileSync("mkfifo", [join(home, "fifo2/.git")]);
-  assert.equal(await look("fifo2"), "");
-});
-
-test("a folder it can't look in is a refusal, not a missing branch", { skip: ROOT }, async () => {
+test("a folder it can't look in is a refusal, not a missing branch", { skip: CANT_LOCK }, async () => {
   head("repo/.git");
   head("repo/inner/.git");
   for (const path of ["repo/inner", "repo/inner/.git", "repo/inner/.git/HEAD"]) {
-    chmodSync(join(home, path), 0);
+    lock(join(home, path));
     assert.equal(await look("repo/inner"), REFUSED, path);
-    chmodSync(join(home, path), 0o755);
+    unlock(join(home, path));
   }
   assert.equal(await look("repo/inner"), "main");
 });
@@ -132,13 +120,6 @@ test("the latest folder in the transcript, also far from its end", async () => {
   assert.equal(await branch(line({ cwd: `${home}/new\nx` })), UNKNOWN, "a line break");
   rmSync(join(home, ".claude/projects/-p/session.jsonl"));
   assert.equal((await run()).code, UNKNOWN, "/clear is moving the transcript");
-});
-
-test("CDPATH doesn't change the folder, or add it to the branch", async () => {
-  head("repo/.git");
-  write("other/projects/-p/session.jsonl", line({ cwd: join(home, "none") }));
-  transcript(line({ cwd: join(home, "repo") }));
-  for (const CDPATH of [".", join(home, "other")]) assert.deepEqual(await run({ ...process.env, CDPATH }), { code: 0, stdout: "main\n", stderr: "" }, CDPATH);
 });
 
 // Text with many quotes and backslashes, as in a file with code.
@@ -178,11 +159,11 @@ test("the folder never appears in the output or in an error", async () => {
   head(`${SECRET}/.git`, `${SECRET}\n`);
   await see(base);
   for (const path of [`${SECRET}/.git/HEAD`, `${SECRET}/.git`, SECRET]) {
-    chmodSync(join(home, path), 0);
+    lock(join(home, path));
     await see(base);
   }
-  chmodSync(base, 0o755);
-  chmodSync(join(base, ".git"), 0o755);
+  unlock(base);
+  unlock(join(base, ".git"));
   assert.equal(outputs.length, 10);
   for (const output of outputs) assert.ok(!output.includes(SECRET) && !output.includes(home), output);
 });
@@ -194,45 +175,10 @@ test("a name is safe to draw", () => {
   for (const raw of ["", "\n", "\u0007", null, undefined]) assert.equal(branchName(raw), null);
 });
 
-test("a lookup stopped at any point leaves nothing running", async () => {
-  // Its own process group, to find whatever it started.
-  const start = async (script, ms) => {
-    const child = spawn("/bin/sh", ["-c", script, "subagents", home, TRANSCRIPT], { detached: true, stdio: "ignore" });
-    const closed = new Promise((done) => child.once("close", done));
-    const group = () => execFileSync("ps", ["-A", "-o", "pid=,pgid=,stat="], { encoding: "utf8" }).trim().split("\n").map((row) => row.trim().split(/\s+/))
-      .filter(([, pgid, stat]) => Number(pgid) === child.pid && !stat.startsWith("Z")).map(([pid]) => Number(pid));
-    await sleep(ms);
-    return { child, group, kill: () => { child.kill("SIGKILL"); return closed; } }; // Only the shell itself, not its group.
-  };
-  // A FIFO nobody writes to stands for a folder waiting for the user's permission.
-  for (const path of ["a/.git", "b/.git/HEAD"]) {
-    mkdirSync(dirname(join(home, path)), { recursive: true });
-    execFileSync("mkfifo", [join(home, path)]);
-    transcript(line({ cwd: join(home, path.split("/")[0]) }));
-    const opens = BRANCH.replaceAll('[ -f "$git', '[ -e "$git');
-    assert.notEqual(opens, BRANCH);
-    const { child, group, kill } = await start(opens, 700);
-    assert.deepEqual(group(), [child.pid], "only the shell waits");
-    await kill();
-    assert.deepEqual(group(), []);
-  }
-  // While it reads the transcript, the programs it started end on their own.
-  transcript(line({ message: { content: CODE.repeat(2e6 / CODE.length) }, cwd: home }));
-  let reading = 0;
-  for (const ms of [20, 60, 120, 250]) {
-    const { group, kill } = await start(BRANCH, ms);
-    if (group().length > 1) reading++;
-    await kill();
-    for (let wait = 0; wait < 1500 && group().length; wait += 50) await sleep(50);
-    assert.deepEqual(group(), [], `stopped after ${ms} ms`);
-  }
-  assert.ok(reading > 0);
-});
-
 // A lookup per agent, answered by hand.
 function fake() {
   const asked = [], clock = { now: 0 };
-  const branches = new Branches({ home: "/h", now: () => clock.now, exec: (_command, args, options) => new Promise((resolve, reject) => asked.push({ path: args[4], options, resolve, reject })) });
+  const branches = new Branches({ now: () => clock.now, ask: (path, options) => new Promise((resolve, reject) => asked.push({ path, options, resolve, reject })) });
   const tick = () => new Promise((done) => setImmediate(done));
   const answer = async (index, stdout, code = 0) => { asked[index].resolve({ code, stdout, stderr: "" }); await tick(); };
   const follow = (...ids) => branches.follow(ids.map((id) => [id, `./${id}`]));
@@ -409,7 +355,7 @@ function session() {
     return { code: 0, stdout: `${state.branch}\n` };
   };
   const open = () => {
-    const c = new Collector({ exec, home: "/h", now: () => state.now });
+    const now = () => state.now, c = new Collector({ reader: new MacReader({ exec, home: "/h", now }), now });
     return async (ms = 6000) => {
       state.now += ms;
       await c.collect("t1");

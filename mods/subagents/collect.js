@@ -1,14 +1,12 @@
-// Runs the scripts and keeps what they said about files that haven't changed. `exec` comes in as an argument, so
-// Node can test this without Herdr.
-import { Branches, branchName } from "./branches.js";
+// Asks a reader for what changed, and keeps what it said about files that haven't. Each system has its own reader, which
+// comes in as an argument. They all print the same lines, described in docs/reader.md, and this file parses them.
+import { branchName } from "./branches.js";
 import { statusOf } from "./model.js";
-import { LIST, READ } from "./script.js";
 
 const RUN_MS = 10000;
 const EXEC_MS = RUN_MS - 500; // A script that hangs fails before its run is dropped, so the failure counts.
 const FAILURES = 3; // In a row, before a good result is given up.
 const BIG = 20e6, BIG_MS = 10000; // Reading a big transcript again on every refresh would keep a core busy.
-const READERS = 4; // Reading is all CPU: four processes load the largest session seen (about 750 MB) in under 2 s.
 const TERMINAL = /^t[0-9a-z]+$/;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TRANSCRIPT = /^\.\/[^/]+\/(?:[0-9a-f-]{36}|[0-9a-f-]{36}\/subagents\/agent-([0-9a-f]+))\.jsonl$/;
@@ -31,7 +29,7 @@ export function pickSession(registry) {
   return registry.some((entry) => !text(entry?.entrypoint) || entry.entrypoint === "cli") ? null : undefined;
 }
 
-function parseList(stdout) {
+export function parseList(stdout) {
   const registry = [], rows = new Map(), metas = new Map(), transcripts = new Map();
   const keepNewest = (map, id, file) => { if (!(map.get(id)?.ms > file.ms)) map.set(id, file); };
   for (const line of stdout.split("\n")) {
@@ -56,7 +54,7 @@ function parseList(stdout) {
   return { registry, metas, transcripts };
 }
 
-function parseRead(stdout) {
+export function parseRead(stdout) {
   const files = new Map(), failed = [];
   for (const line of stdout.split("\n")) {
     const [kind, path, ...rest] = line.split("\t");
@@ -73,27 +71,25 @@ function parseRead(stdout) {
   return { files, failed };
 }
 
-/** Splits files into groups of similar size, so the processes finish together. */
-function share(files) {
-  const groups = Array.from({ length: Math.min(READERS, files.length) }, () => ({ size: 0, paths: [] }));
-  for (const file of [...files].sort((a, b) => b.size - a.size)) {
-    const group = groups.reduce((a, b) => (b.size < a.size ? b : a));
-    group.size += file.size;
-    group.paths.push(file.path);
-  }
-  return groups.map((group) => group.paths);
+/** The listed transcripts that must be read again. The reader reads these and no others, so the rule is here for all of
+ *  them. `known` is what refresh() got. */
+export function staleFiles({ metas, transcripts }, known) {
+  return [...transcripts].filter(([id, { path, stamp, size, inode }]) => {
+    const file = known.get(path);
+    if (!file || file.stamp === stamp) return !file;
+    const growing = file.inode === inode && size >= file.size && !metas.get(id)?.fields?.finished;
+    return !(growing && size > BIG && file.recent);
+  }).map(([, file]) => file);
 }
 
 export class Collector {
-  constructor({ exec, home, now = Date.now }) {
-    this.exec = exec;
-    this.home = home;
+  constructor({ reader, now = Date.now }) {
+    this.reader = reader;
     this.now = now;
     this.session = "";
     this.failures = 0;
     this.files = new Map(); // path -> { stamp, size, inode, at, data, failures }
     this.agents = new Map(); // id -> the fields used from its meta.json
-    this.branches = new Branches({ exec, home, now });
   }
 
   /** Null when there is nothing new to say: not visible, a run is still going, or this run was dropped. The same
@@ -119,41 +115,23 @@ export class Collector {
     return this.result;
   }
 
-  async sh(script, ...args) {
-    const timeout = Math.min(EXEC_MS, Math.max(1, this.run.started + EXEC_MS - this.now())); // The clock may have gone back.
-    const { code, stdout } = await this.exec("/bin/sh", ["-c", script, "subagents", this.home, ...args], { timeout });
-    if (code !== 0) throw new Error(`The script ended with ${code}`);
-    return stdout;
-  }
-
-  /** Whether a transcript must be read again. */
-  isStale(id, { path, stamp, size, inode }, metas) {
-    const file = this.files.get(path);
-    if (!file || file.stamp === stamp) return !file;
-    const growing = file.inode === inode && size >= file.size && !metas.get(id)?.fields?.finished;
-    return !(growing && size > BIG && Math.abs(this.now() - file.at) < BIG_MS);
-  }
-
   async read(terminal) {
     if (!TERMINAL.test(terminal)) return { state: "none" };
-    let list = parseList(await this.sh(LIST, terminal, this.session));
-    const session = pickSession(list.registry);
+    const at = this.now(), { branches } = this.reader;
+    const known = new Map([...this.files].map(([path, { stamp, size, inode, at: before }]) => [path, { stamp, size, inode, recent: Math.abs(at - before) < BIG_MS }]));
+    const timeLeft = () => Math.min(EXEC_MS, Math.max(1, this.run.started + EXEC_MS - this.now())); // The clock may have gone back.
+    const seen = await this.reader.refresh(terminal, { session: this.session, known, timeLeft });
+    const { session, metas, transcripts, fresh, failed, incomplete } = seen;
     if (!session) return { state: session === null ? "unreadable" : "none" };
     if (session.id !== this.session) {
-      // The first run, or /clear: only now is it known which session's files to list.
       this.session = session.id;
       this.agents.clear();
       // A subagent keeps its ID, but this may be another Claude in another folder.
-      this.branches.forget("main");
-      list = parseList(await this.sh(LIST, terminal, session.id));
+      branches.forget("main");
     }
-    const { metas, transcripts } = list;
+    if (!transcripts) return { state: "unreadable" };
 
-    const stale = [...transcripts].filter(([id, file]) => this.isStale(id, file, metas)).map(([, file]) => file);
-    const at = this.now(), tried = new Set(stale.map((file) => file.path));
-    let failed = false;
-    const reads = await Promise.all(share(stale).map((paths) => this.sh(READ, ...paths).then(parseRead).catch(() => { failed = true; })));
-    const fresh = new Map(reads.flatMap((read) => [...(read?.files ?? [])]));
+    const tried = new Set(staleFiles(seen, known).map((file) => file.path));
     const files = new Map();
     for (const { path, stamp, size, inode } of transcripts.values()) {
       const data = fresh.get(path);
@@ -164,7 +142,7 @@ export class Collector {
     }
     this.files = files;
     // What was read is kept above, so the next run only has to read the rest.
-    if (failed || reads.some((read) => read.failed.some((path) => !files.has(path)))) return { state: "unreadable" };
+    if (incomplete || failed.some((path) => !files.has(path))) return { state: "unreadable" };
     if ([...files.values()].some((file) => file.failures >= FAILURES)) {
       this.good = null; // Its failures were counted here: collect() doesn't have to wait for more.
       return { state: "unreadable" };
@@ -186,8 +164,8 @@ export class Collector {
 
     // The folder of an agent that ended may be on another branch by now.
     const live = agents.filter((agent) => ["working", "quiet"].includes(statusOf(agent, session.startedAt, at)));
-    this.branches.follow(["main", ...live.map(({ id }) => id)].map((id) => [id, transcripts.get(id)?.path]).filter(([, path]) => path));
-    for (const agent of [main, ...agents]) agent.branch = this.branches.of(agent.id ?? "main");
+    branches.follow(["main", ...live.map(({ id }) => id)].map((id) => [id, transcripts.get(id)?.path]).filter(([, path]) => path));
+    for (const agent of [main, ...agents]) agent.branch = branches.of(agent.id ?? "main");
     return { state: agents.length ? "ok" : "empty", session, main, agents };
   }
 }

@@ -12,6 +12,7 @@ import { FILE, limits } from "./limits.js";
 import { buildTree, foldTree, usageByModel } from "./model.js";
 import { place, scrollsWhole } from "./place.js";
 import { plan } from "./plan.js";
+import { MacReader } from "./reader-mac.js";
 import { readSections } from "./sections.js";
 import { Sessions } from "./session.js";
 import { settingsButton, settingsList } from "./settings.js";
@@ -36,7 +37,7 @@ export default class Subagents extends View {
       return;
     }
     this.tab = tab;
-    this.sessions = new Sessions(() => new Collector({ exec, home: home() }));
+    this.sessions = new Sessions(() => new Collector({ reader: new MacReader({ exec, home: home() }) }));
     this.terminal = null; // Nothing looked up yet. Without a Claude it becomes undefined.
     this.session = { message: "Loading…", open: new Set() };
     this.limits = { at: 0, reading: false, text: undefined, copied: null }; // `text` is what limits() takes, `copied` the last click on Copy.

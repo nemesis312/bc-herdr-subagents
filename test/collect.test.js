@@ -1,80 +1,16 @@
-// Runs the real scripts with sh, against made-up session files in a temporary home.
+// Runs the real reader against made-up session files in a temporary home. What only one reader can be asked is in its
+// own file, such as reader-mac.test.js.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import test, { after, afterEach, before, beforeEach } from "node:test";
+import { appendFileSync, mkdirSync, renameSync, utimesSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
 import { Collector, pickSession } from "../mods/subagents/collect.js";
 import { usageByModel } from "../mods/subagents/model.js";
-import { BRANCH, LIST, READ } from "../mods/subagents/script.js";
+import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, at, calls, compacted, folder, home, keepsTheLastGood, lines, lookups, main, meta, outputs, register, reply, said, silent, tokens, tool, transcript, usage, write } from "./made-up.js";
+import { CANT_LOCK, Reader, TWO_REFRESHES, claude, exec, lock, other, print, startClaudes, unlock } from "./system-mac.js";
 
-const NEW = "11111111-1111-4111-8111-111111111111", OLD = "22222222-2222-4222-8222-222222222222", SIDE = "33333333-3333-4333-8333-333333333333";
-const PROJECT = "-Users-me-my-app";
-const SECRET = "s3cret-value";
-const START = Date.parse("2026-01-01T10:00:00.000Z");
-const at = (seconds) => new Date(START + seconds * 1000).toISOString();
-
-// Claude's stand-ins. macOS hides the environment of its own programs from ps, but not node's.
-let claude, print, other;
-const fakeClaude = (terminal, ...args) => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ...args], {
-  env: { A_TOKEN: SECRET, HC_TERMINAL_ID: terminal, MY_HC_TERMINAL_ID: "t77", Z_TOKEN: `two words HC_TERMINAL_ID=t88 ${SECRET}` }, stdio: "ignore",
-});
-before(async () => {
-  [claude, print, other] = [fakeClaude("t1c"), fakeClaude("t1c"), fakeClaude("t2", "HC_TERMINAL_ID=t1c", "say HC_TERMINAL_ID=t1c please")];
-  await Promise.all([claude, print, other].map((child) => new Promise((done) => child.once("spawn", done))));
-});
-after(() => [claude, print, other].forEach((child) => child.kill()));
-
-let home, outputs, calls, lookups, env;
-beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "subagents-"));
-  outputs = [];
-  calls = [];
-  lookups = []; // Nothing in the mod waits for these.
-  env = process.env;
-});
-afterEach(async () => {
-  await Promise.all(lookups);
-  rmSync(home, { recursive: true, force: true });
-});
-
-function exec(command, args, { timeout }) {
-  const result = new Promise((done) => execFile(command, args, { timeout, env }, (error, stdout, stderr) => {
-    outputs.push(stdout + stderr);
-    done({ code: error ? error.code ?? 1 : 0, stdout, stderr });
-  }));
-  if (args[1] === BRANCH) lookups.push(result);
-  else calls.push(args[1] === LIST ? "list" : args[1] === READ ? args.slice(4) : "unknown");
-  return result;
-}
-const collector = (options) => new Collector({ exec, home, ...options });
-
-function write(path, content) {
-  const file = join(home, ".claude", path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, content);
-  return file;
-}
-const register = (child, fields) => write(`sessions/${child.pid}.json`, JSON.stringify({ pid: child.pid, sessionId: NEW, startedAt: START, kind: "interactive", entrypoint: "cli", status: "busy", ...fields }));
-const folder = (session, project = PROJECT) => `projects/${project}/${session}`;
-const meta = (id, fields, session = NEW) => write(`${folder(session)}/subagents/agent-${id}.meta.json`, JSON.stringify({ agentType: "Explore", description: `Task ${id}`, toolUseId: "toolu_1", spawnDepth: 1, ...fields }));
-const lines = (...entries) => entries.map((entry) => JSON.stringify(entry) + "\n").join("");
-const transcript = (id, content, session = NEW) => write(`${folder(session)}/subagents/agent-${id}.jsonl`, content);
-const main = (content, session = NEW) => write(`${folder(session)}.jsonl`, content);
-
-const usage = (output, input = 0, cacheRead = 0, cacheWrite = 0) => ({ input_tokens: input, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead, output_tokens: output });
-// The order of the fields is the one Claude Code writes, including the copy of the usage inside `iterations`.
-const said = (id, seconds, use, content = [{ type: "text", text: "Hello" }], model = "claude-a") => ({
-  parentUuid: null, isSidechain: true,
-  message: { model, id, type: "message", role: "assistant", content, stop_reason: null, usage: use && { ...use, iterations: [{ ...use, type: "message" }] } },
-  type: "assistant", uuid: "u", timestamp: at(seconds),
-});
-const asked = (seconds, content, extra) => ({ parentUuid: null, isSidechain: true, type: "user", message: { role: "user", content }, uuid: "u", timestamp: at(seconds), ...extra });
-const tool = (name, input) => [{ type: "tool_use", id: "toolu_1", name, input, caller: { type: "direct" } }];
-const tokens = (output, input = 0, cacheRead = 0, cacheWrite = 0) => ({ output, input, cacheRead, cacheWrite });
-const reply = (context, model = "claude-a", effort = null) => ({ model, effort, context });
-const silent = { reply: null, compacted: false, branch: null };
+startClaudes();
+const collector = ({ exec: run = exec, now } = {}) => new Collector({ reader: new Reader({ exec: run, home, now }), now });
 
 test("a session with a nested subagent", async () => {
   register(claude);
@@ -180,26 +116,6 @@ test("claude -p in the same terminal is not the session", async () => {
   assert.equal((await collector().collect("t1c")).session.id, NEW);
   register(print, { sessionId: SIDE, startedAt: START + 1000 });
   assert.equal((await collector().collect("t1c")).session.id, NEW, "the oldest wins");
-});
-
-test("the terminal comes from the environment, not from the arguments", async () => {
-  write("projects/.keep", "");
-  register(other, { sessionId: SIDE });
-  assert.equal((await collector().collect("t1c")).state, "none", "another process that mentions this terminal");
-  assert.equal((await collector().collect("t2")).session.id, SIDE);
-  register(claude);
-  assert.equal((await collector().collect("t1c")).session.id, NEW, "a later variable that mentions another one");
-});
-
-test("only the system's tools run", async () => {
-  register(claude);
-  main(lines(said("msg_1", 1, usage(1))));
-  meta("a1");
-  for (const name of ["ps", "tr", "grep", "awk", "stat", "tail"]) chmodSync(write(`bin/${name}`, "#!/bin/sh\nexit 1\n"), 0o755);
-  env = { ...process.env, PATH: `${join(home, ".claude/bin")}:${process.env.PATH}` };
-  const result = await collector().collect("t1c");
-  assert.equal(result.agents.length, 1);
-  assert.deepEqual(result.main.models, { "claude-a": tokens(1) });
 });
 
 test("pickSession", () => {
@@ -310,59 +226,43 @@ test("a session without answers yet is not an error", async () => {
   }
 });
 
-test("a transcript that can't be read keeps its data, and is tried again", { skip: process.getuid() === 0 && "root can read everything" }, async () => {
+test("a transcript that can't be read keeps its data, and is tried again", { skip: CANT_LOCK }, async () => {
   register(claude);
   main(lines(said("msg_1", 1, usage(1))));
   meta("a1");
   const file = transcript("a1", lines(said("msg_2", 1, usage(2))));
-  chmodSync(file, 0);
+  lock(file);
   assert.deepEqual(await collector().collect("t1c"), { state: "unreadable" }, "nothing known about it");
-  chmodSync(file, 0o600);
+  unlock(file);
   const c = collector();
   const models = async () => (await c.collect("t1c")).agents[0].models;
   await models();
   appendFileSync(file, lines(said("msg_3", 2, usage(3))));
-  chmodSync(file, 0);
+  lock(file);
   assert.deepEqual(await models(), { "claude-a": tokens(2) });
   assert.deepEqual(await models(), { "claude-a": tokens(2) });
-  chmodSync(file, 0o600);
+  unlock(file);
   assert.deepEqual(await models(), { "claude-a": tokens(5) });
 });
 
-test("a transcript that stays unreadable is reported after the third failure in a row", { skip: process.getuid() === 0 && "root can read everything" }, async () => {
+test("a transcript that stays unreadable is reported after the third failure in a row", { skip: CANT_LOCK }, async () => {
   register(claude);
   main(lines(said("msg_1", 1, usage(1))));
   for (const id of ["a1", "a2"]) meta(id);
   const files = ["a1", "a2"].map((id) => transcript(id, lines(said(`msg_${id}`, 1, usage(2)))));
   const c = collector();
   const state = async () => (await c.collect("t1c")).state;
-  const lock = (file) => { appendFileSync(file, lines(said("msg_9", 2, usage(3)))); chmodSync(file, 0); };
+  const grow = (file) => { appendFileSync(file, lines(said("msg_9", 2, usage(3)))); lock(file); };
   assert.equal(await state(), "ok");
-  lock(files[0]);
+  grow(files[0]);
   assert.deepEqual([await state(), await state()], ["ok", "ok"]);
-  chmodSync(files[0], 0o600);
-  lock(files[1]);
+  unlock(files[0]);
+  grow(files[1]);
   assert.deepEqual([await state(), await state(), await state(), await state()], ["ok", "ok", "unreadable", "unreadable"], "counted for each file");
-  chmodSync(files[1], 0o600);
+  unlock(files[1]);
   assert.equal(await state(), "ok");
-  lock(files[1]);
+  grow(files[1]);
   assert.deepEqual([await state(), await state(), await state()], ["ok", "ok", "unreadable"], "a good read starts the count again");
-});
-
-test("a transcript that vanishes before it's read keeps its data", async () => {
-  register(claude);
-  main(lines(said("msg_1", 1, usage(1))));
-  meta("a1");
-  const file = transcript("a1", lines(said("msg_2", 1, usage(2))));
-  let vanish = false;
-  const c = collector({ exec: (command, args, options) => {
-    if (vanish && args[1] === READ) unlinkSync(file);
-    return exec(command, args, options);
-  } });
-  await c.collect("t1c");
-  appendFileSync(file, lines(said("msg_3", 2, usage(3))));
-  vanish = true;
-  assert.deepEqual((await c.collect("t1c")).agents[0].models, { "claude-a": tokens(2) });
 });
 
 test("the newest copy of a session's files wins", async () => {
@@ -450,7 +350,7 @@ test("nothing else leaves the shell", async () => {
   write(`${folder(NEW)}/subagents/agent-a1.meta.json`, `{"description":"${SECRET}`);
   await c.collect("t1c");
   await Promise.all(lookups);
-  assert.ok(outputs.length >= 5);
+  assert.ok(outputs.length >= TWO_REFRESHES);
   for (const output of outputs) {
     assert.ok(!output.includes(SECRET));
     for (const word of ["prompt", "curl", "TOKEN", "HC_TERMINAL_ID", "t77", "toolu_1", OLD]) assert.ok(!output.includes(word), word);
@@ -468,11 +368,11 @@ test("only changed transcripts are read again", async () => {
   const first = await c.collect("t1c");
   assert.equal(calls.flat().filter((path) => path.endsWith(".jsonl")).length, 3);
 
-  calls = [];
+  calls.length = 0;
   assert.equal(await c.collect("t1c"), first, "the same object when nothing changed");
   assert.deepEqual(calls, ["list"]);
 
-  calls = [];
+  calls.length = 0;
   appendFileSync(file, lines(said("msg_4", 2, usage(5))));
   assert.deepEqual((await c.collect("t1c")).agents[0].models, { "claude-a": tokens(6) });
   assert.deepEqual(calls, ["list", [`./${PROJECT}/${NEW}/subagents/agent-a1.jsonl`]]);
@@ -523,43 +423,16 @@ test("runs don't overlap, and a stuck one is dropped after 10 s", async () => {
   assert.deepEqual(await retry, { state: "none" });
 });
 
-test("after the clock goes back, a hung script still has its time limit", async () => {
-  let now = 3600e3;
-  const pending = [];
-  const c = collector({ now: () => now, exec: (_command, _args, options) => new Promise((done) => pending.push({ done, options })) });
-  c.collect("t1c");
-  now = 0;
-  pending[0].done({ code: 0, stdout: `S\t${NEW}\t1\tcli\tbusy\n`, stderr: "" });
-  await new Promise((done) => setImmediate(done));
-  assert.equal(pending[1].options.timeout, 9500);
-});
-
 test("a failure keeps the last good result until the third in a row", async () => {
-  const file = main(lines(said("msg_1", 1, usage(1))));
-  let broken = null;
-  const c = collector({ exec: (command, args, options) => (broken === "exec" || (broken === "read" && args[1] === READ) ? Promise.reject(new Error("timeout")) : exec(command, args, options)) });
+  main(lines(said("msg_1", 1, usage(1))));
+  let broken = false;
+  const c = collector({ exec: (...args) => (broken ? Promise.reject(new Error("timeout")) : exec(...args)) });
   const ways = {
-    exec: () => { broken = "exec"; },
-    read: () => { broken = "read"; appendFileSync(file, lines(said("msg_1", 1, usage(1)))); },
+    exec: () => { broken = true; },
     "half registry": () => write(`sessions/${claude.pid}.json`, '{"sessionId":'),
     "empty registry": () => write(`sessions/${claude.pid}.json`, ""),
   };
-  for (const [name, fail] of Object.entries(ways)) {
-    const repair = () => { broken = null; register(claude); };
-    repair();
-    const good = await c.collect("t1c");
-    assert.equal(good.state, "empty", name);
-    fail();
-    assert.equal(await c.collect("t1c"), good, name);
-    assert.equal(await c.collect("t1c"), good, name);
-    repair();
-    assert.equal((await c.collect("t1c")).state, "empty", `${name}: a good run starts the count again`);
-    fail();
-    assert.equal((await c.collect("t1c")).state, "empty", name);
-    assert.equal((await c.collect("t1c")).state, "empty", name);
-    assert.deepEqual(await c.collect("t1c"), { state: "unreadable" }, name);
-    assert.deepEqual(await c.collect("t1c"), { state: "unreadable" }, name);
-  }
+  for (const [name, fail] of Object.entries(ways)) await keepsTheLastGood(c, fail, () => { broken = false; register(claude); }, name);
 });
 
 test("a failure is unreadable at once when there is nothing good to keep", async () => {
@@ -579,26 +452,11 @@ test("a failure is unreadable at once when there is nothing good to keep", async
   assert.deepEqual(await c.collect("t1c"), { state: "unreadable" }, "another session");
 });
 
-test("one failed parallel read doesn't throw away the others", async () => {
-  register(claude);
-  main(lines(said("msg_1", 1, usage(1))));
-  meta("a1");
-  transcript("a1", lines(said("msg_2", 1, usage(2))));
-  let fail = true;
-  const c = collector({ exec: (command, args, options) => (fail && args[1] === READ && args.at(-1).includes("agent-a1") ? Promise.reject(new Error("timeout")) : exec(command, args, options)) });
-  assert.deepEqual(await c.collect("t1c"), { state: "unreadable" });
-  fail = false;
-  calls = [];
-  assert.equal((await c.collect("t1c")).state, "ok");
-  assert.deepEqual(calls, ["list", [`./${PROJECT}/${NEW}/subagents/agent-a1.jsonl`]]);
-});
-
 test("nothing runs while the panel isn't visible", async () => {
   assert.equal(await collector().collect("t1c", { visible: false }), null);
   assert.deepEqual(calls, []);
 });
 
-const compacted = (seconds) => ({ type: "system", subtype: "compact_boundary", content: "Conversation compacted", timestamp: at(seconds), compactMetadata: { trigger: "manual", preTokens: 999 } });
 const about = async () => {
   const { reply: value, compacted: is } = (await collector().collect("t1c")).main;
   return value && [value.model, value.effort, value.context, is];
@@ -676,31 +534,3 @@ test("long runs of numbers and backslashes don't slow it down", async () => {
   }
 });
 
-test("a program left behind ends on its own", async () => {
-  const left = (script) => new Promise((done) => {
-    const endless = script.replace(/awk '/, "awk 'BEGIN { while (1) x++ } ");
-    assert.notEqual(endless, script);
-    write("projects/-p/s.jsonl", lines({ cwd: home }));
-    const started = performance.now();
-    execFile("/bin/sh", ["-c", endless.replace("ulimit -t 10", "ulimit -t 1").replace("ulimit -t 2", "ulimit -t 1"), "subagents", home, "./-p/s.jsonl"], { timeout: 20000 }, (error) => done([performance.now() - started, error?.killed]));
-  });
-  for (const script of [BRANCH, READ]) {
-    assert.match(script, /^ulimit -t \d+/m);
-    const [ms, killed] = await left(script);
-    assert.ok(!killed && ms < 15000, `${ms}`);
-  }
-});
-
-test("CDPATH doesn't send the scripts to another folder", async () => {
-  register(claude);
-  main(lines(said("msg_1", 1, usage(1))));
-  meta("a1");
-  const good = await collector().collect("t1c");
-  for (const path of ["sessions", "projects"]) mkdirSync(join(home, "other", path), { recursive: true });
-  for (const CDPATH of [".", join(home, "other")]) {
-    env = { ...process.env, CDPATH };
-    outputs = [];
-    assert.deepEqual(await collector().collect("t1c"), good, CDPATH);
-    for (const output of outputs) assert.ok(!output.includes(home));
-  }
-});
