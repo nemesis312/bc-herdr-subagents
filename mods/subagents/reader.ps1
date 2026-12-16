@@ -217,7 +217,7 @@ function Find-Transcripts([string]$session) {
       if (-not $isMeta) {
         if ($id -and -not $hex.IsMatch($id)) { continue }
         $copy = $newest[$id]
-        if (-not $copy -or $copy.ticks -le $ticks) { $newest[$id] = @{ path = $path; full = $info.FullName; size = $size; ticks = $ticks; mark = $mark; stale = -not $known; isNew = ($born - $epoch) / 10000000 -ge $before; finished = $false } }
+        if (-not $copy -or $copy.ticks -le $ticks) { $newest[$id] = @{ path = $path; full = $info.FullName; size = $size; ticks = $ticks; mark = $mark; stale = -not $known; isNew = -not $known -and ($born - $epoch) / 10000000 -ge $before; finished = $false } }
         continue
       }
       $finished = $false # Not asked of one that is known: the panel sends no finished agent in $Wait or $Ask.

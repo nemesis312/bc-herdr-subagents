@@ -1,7 +1,7 @@
 // Installs the subagents mod into the Herdr app. Safe to run again: each step skips what is already done.
 // Herdr must be running. See README.md for what it changes and how to undo it.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { addKey, keyFor } from "./keys.mjs";
 
 const source = join(dirname(fileURLToPath(import.meta.url)), "..", "mods", "subagents");
-const home = process.env.HERDR_APP_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-app");
+const home = process.env.HERDR_APP_HOME || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "herdr-app");
 const at = (...parts) => join(home, ...parts);
 const KEY = keyFor(process.platform), ACTION = "mod.open:subagents";
 
@@ -22,7 +22,9 @@ herdr("status"); // Fails here, before any change, when Herdr isn't running.
 // 1. The mod.
 const target = at("mods", "subagents");
 const isNew = !existsSync(target);
-cpSync(source, target, { recursive: true });
+// Not cpSync(): on Windows it writes elsewhere when the path has accents, as a user's name can.
+mkdirSync(target, { recursive: true });
+for (const name of readdirSync(source)) copyFileSync(join(source, name), join(target, name));
 if (process.platform === "win32") {
   // Windows marks what a browser downloads, also when it's copied, and then PowerShell refuses this one. Whoever runs the
   // installer has already decided to trust it.
