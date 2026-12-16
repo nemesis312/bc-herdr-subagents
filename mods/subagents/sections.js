@@ -1,14 +1,16 @@
 // The panel's sections: their order, and which ones are on. No Herdr imports, so Node can test it.
 
-export const NAMES = { agents: "Agents", limits: "Plan limits", usage: "Model usage" };
-const DEFAULT = Object.keys(NAMES).map((id) => ({ id, on: true }));
+export const NAMES = { agents: "Agents", limits: "Plan limits", usage: "Model usage", messages: "Your messages" };
+// What you typed shows only if you ask for it.
+const DEFAULT = Object.keys(NAMES).map((id) => ({ id, on: id !== "messages" }));
 
 /** The sections as { id, on }, top to bottom, from whatever was saved. What this version doesn't know is ignored, and
- *  what is missing goes last and is on. */
+ *  what is missing goes last. One that doesn't say whether it's on is as it is by default. */
 export function readSections(saved) {
   const found = new Map();
   for (const each of Array.isArray(saved) ? saved : []) {
-    if (typeof each?.id === "string" && Object.hasOwn(NAMES, each.id) && !found.has(each.id)) found.set(each.id, { id: each.id, on: each.on !== false });
+    const usual = DEFAULT.find(({ id }) => id === each?.id);
+    if (usual && !found.has(usual.id)) found.set(usual.id, { id: usual.id, on: typeof each.on === "boolean" ? each.on : usual.on });
   }
   for (const each of DEFAULT) if (!found.has(each.id)) found.set(each.id, { ...each });
   return [...found.values()];
@@ -27,5 +29,5 @@ export function moveSection(list, id, by) {
 
 export const switchSection = (list, id) => list.map((each) => (each.id === id ? { ...each, on: !each.on } : each));
 
-export const isDefault = (list) => list.every((each, i) => each.on && each.id === DEFAULT[i].id);
+export const isDefault = (list) => list.every((each, i) => each.id === DEFAULT[i].id && each.on === DEFAULT[i].on);
 export const resetSections = (list) => (isDefault(list) ? list : readSections());

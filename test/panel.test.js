@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import module from "node:module";
 import { before, beforeEach, describe, mock, test } from "node:test";
 import { FILE, INSTALL } from "../mods/subagents/limits.js";
+import { Prompts } from "../mods/subagents/prompts.js";
 import { WHY } from "../mods/subagents/reader-windows.js";
 
 const HERDR = ["gpui-kit", "gpui-base", "herdr"];
@@ -78,13 +79,21 @@ let Subagents;
 /** A panel in a window of this size, in window pixels. `above` and `below` are the heights of what is around the chart, before zoom. */
 class Panel {
   constructor({ width = 500, height = 900, above = 36, below = 90 } = {}) {
-    Object.assign(this, { width, height, above, below, data: session(), timers: [], later: [], copied: [], jobs: [], collects: 0, told: {}, wholes: [], dirty: true });
+    Object.assign(this, { width, height, above, below, data: session(), timers: [], later: [], copied: [], jobs: [], collects: 0, told: {}, wholes: [], dirty: true, asks: [], typed: "", stamp: 1 });
     this.cx = { notify: () => { this.dirty = true; }, spawn: (job) => this.jobs.push(job), write_to_clipboard: (text) => this.copied.push(text),
       timer: { every: (_ms, job) => this.timers.push(job), after: (_ms, job) => this.later.push(job) } };
     this.view = new Subagents();
     this.view.init({}, this.cx);
-    if (claude && system === "macos") this.view.session.collector = { collect: async () => { this.collects++; return this.data; } };
+    if (claude && system === "macos") this.view.session.collector = this.collector();
     open.add(this);
+  }
+
+  /** A stand-in for the one of macOS, with the real Prompts. `typed` has its lines, or is a promise of them. */
+  collector() {
+    const prompts = new Prompts({ now: () => now, ask: (file) => { this.asks.push(file.path); return this.typed; } });
+    const transcript = () => ({ session: this.data.session.id, file: { path: `${this.data.session.id}.jsonl`, stamp: String(this.stamp), size: 1, inode: "1" } });
+    return { prompts, collect: async () => { this.collects++; return this.data; }, showMessages: (on) => prompts.turn(on),
+      readMessages: () => prompts.read(this.data.session ? transcript() : null) };
   }
 
   /** Draws until nothing asks for more. Like Herdr, it reports a size when it changes in window pixels. */
@@ -164,7 +173,7 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     const one = await panel(), two = await panel({ width: 900 });
     one.click("settings");
     one.click("switch-limits");
-    assert.deepEqual(saved["subagents.sections"], [{ id: "agents", on: true }, { id: "limits", on: false }, { id: "usage", on: true }]);
+    assert.deepEqual(saved["subagents.sections"], [{ id: "agents", on: true }, { id: "limits", on: false }, { id: "usage", on: true }, { id: "messages", on: false }]);
     assert.deepEqual(one.parts, ["Sections", "Agents", "chart", "details", "Model usage"]);
     assert.deepEqual(two.parts, ["Agents", "chart", "details", "Model usage"], "its own settings stay closed");
     assert.deepEqual((await panel()).parts, two.parts, "a new panel");
@@ -192,11 +201,11 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     const one = await panel();
     one.click("settings");
     assert.equal(find(one.root, "up-agents"), undefined, "already first");
-    assert.equal(find(one.root, "down-usage"), undefined, "already last");
+    assert.equal(find(one.root, "down-messages"), undefined, "already last");
     one.click("down-agents");
-    assert.deepEqual(savedOrder(), ["limits", "agents", "usage"]);
+    assert.deepEqual(savedOrder(), ["limits", "agents", "usage", "messages"]);
     one.click("up-usage");
-    assert.deepEqual(savedOrder(), ["limits", "usage", "agents"]);
+    assert.deepEqual(savedOrder(), ["limits", "usage", "agents", "messages"]);
     for (const way of ["up", "down"]) {
       const { calls, kids } = find(one.root, `${way}-usage`);
       assert.deepEqual([calls.accessibility_label[0], kids[0].path], [`Move Model usage ${way}`, `mods/subagents/${way}.svg`]);
@@ -432,6 +441,97 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     assert.deepEqual(heard("switch-agents"), ["switch", "Agents: off"]);
   });
 
+  // --- Your messages.
+
+  const SECRET = "only-a-made-up-message", P = (seconds, text, { kind = "message", images = 0, long = 0 } = {}) => `P\t${new Date(START + seconds * 1000).toISOString()}\t${kind}\t${images}\t${long}\t${text}\n`;
+  const turn = (on) => setShared("subagents.sections", ["agents", "limits", "usage", "messages"].map((id) => ({ id, on: id !== "messages" || on })));
+  /** Everything the panel remembers and has drawn. */
+  const holds = (one, words) => { const { sessions, view, key, copied } = one.view; return JSON.stringify([[...sessions.all.values()].map(({ collector }) => (collector?.collector ?? collector)?.prompts), view, key, copied]).includes(words) || text(one.root).includes(words); };
+
+  test("Your messages is off, and reads nothing, until it's turned on. A reset turns it off again", async () => {
+    for (const before of [undefined, "damaged", [{ id: "messages", on: "yes" }], [{ id: "usage", on: true }, { id: "agents", on: false }, { id: "limits", on: true }]]) {
+      saved["subagents.sections"] = before;
+      const one = await panel();
+      one.typed = P(1, SECRET);
+      for (let i = 0; i < 3; i++) (await one.read()).draw();
+      assert.deepEqual([one.asks, one.parts.includes("Your messages"), holds(one, SECRET)], [[], false, false], JSON.stringify(before));
+      one.click("settings");
+      one.click("switch-messages");
+      (await one.read()).draw();
+      assert.deepEqual([one.asks, one.parts.includes("Your messages"), holds(one, SECRET)], [["s.jsonl"], true, true]);
+      one.click("reset-sections");
+      assert.deepEqual([saved["subagents.sections"].at(-1), holds(one, SECRET)], [{ id: "messages", on: false }, false]);
+      one.view.close(one.cx);
+      open.clear();
+    }
+  });
+
+  test("settings that can't be read turn Your messages off", async () => {
+    turn(true);
+    const one = await panel();
+    one.typed = P(1, SECRET);
+    one.stamp++;
+    (await one.read()).draw();
+    assert.ok(holds(one, SECRET));
+    saved = { get "subagents.sections"() { throw new Error("damaged"); } };
+    (await one.read()).draw();
+    assert.deepEqual([holds(one, SECRET), one.parts[0]], [false, "Agents"]);
+  });
+
+  test("turning it off in one panel drops the text in all, also in a hidden one that Herdr doesn't draw", async () => {
+    turn(true);
+    const panels = [];
+    for (let i = 0; i < 2; i++) {
+      const one = new Panel();
+      one.typed = P(1, SECRET);
+      one.draw();
+      panels.push((await one.read()).draw());
+    }
+    const [one, other] = panels;
+    // A terminal it showed before, whose text is still there.
+    const former = other.view.sessions.get("t0");
+    former.collector = other.collector();
+    former.collector.showMessages(true);
+    await former.collector.readMessages();
+    assert.ok(panels.every((each) => holds(each, SECRET)) && former.collector.prompts.messages.length === 1);
+    for (const hide of [() => { tabInFront = "s2"; }, () => { visible = false; }]) hide();
+    open.delete(other);
+    other.asks = [];
+    one.click("settings");
+    one.click("switch-messages");
+    assert.equal(holds(one, SECRET), false);
+    for (const job of other.timers) job(other.cx);
+    assert.deepEqual([other.view.sessions.all.size, other.asks, other.dirty], [2, [], true]);
+    assert.equal(holds(other.draw(), SECRET), false);
+  });
+
+  test("turning it off throws away a read that is still going", async () => {
+    turn(true);
+    const one = new Panel().draw();
+    let answer;
+    one.typed = new Promise((done) => { answer = done; });
+    const reading = one.read();
+    while (!one.asks.length) await new Promise(setImmediate);
+    turn(false);
+    one.draw();
+    answer(P(1, SECRET));
+    await reading;
+    assert.deepEqual([holds(one.draw(), SECRET), one.view.session.collector.prompts.state], [false, null]);
+  });
+
+  test("a hidden panel doesn't read what was typed, also if it's hidden while it reads the agents", async () => {
+    turn(true);
+    const one = new Panel().draw(), { collector } = one.view.session, { collect } = collector;
+    collector.collect = () => { tabInFront = "s2"; return collect(); };
+    await one.read();
+    await one.read();
+    assert.deepEqual([one.collects, one.asks], [2, []], "both started while it could be seen");
+    Object.assign(collector, { collect });
+    tabInFront = "s1";
+    await one.read();
+    assert.equal(one.asks.length, 1);
+  });
+
   // --- On Windows, where a run is PowerShell.
 
   const UUID = "11111111-1111-4111-8111-111111111111", TRANSCRIPT = `./-p/${UUID}.jsonl`, AGENT = `./-p/${UUID}/subagents/agent-a1`;
@@ -456,6 +556,24 @@ describe("the panel", { skip: !module.registerHooks && "needs Node 22.15 or newe
     [...watches][1].changed(`\\\\?\\C:\\Users\\me\\.claude\\projects\\-p\\${UUID}.jsonl`);
     await one.pass(1000);
     assert.equal(runs.length, 2, "a change");
+  });
+
+  test("Windows: the runs ask for what you typed only while the section is on", async () => {
+    const one = await onWindows(), asks = () => runs.at(-1).args.includes("-Prompts");
+    answer(OUTPUT);
+    await one.pass(20000);
+    assert.deepEqual([runs.length, asks()], [1, false]);
+    turn(true);
+    await one.pass(1000);
+    assert.deepEqual([runs.length, asks()], [2, true], "at once");
+    answer(`${OUTPUT}${P(1, SECRET)}M\t${TRANSCRIPT}\t0\n`);
+    await one.pass(1000);
+    assert.equal(holds(one, SECRET), true);
+    turn(false);
+    assert.equal(holds(one.draw(), SECRET), false);
+    [...watches][1].changed(`C:\\Users\\me\\.claude\\projects\\-p\\${UUID}.jsonl`);
+    await one.pass(10000);
+    assert.deepEqual([runs.length, asks()], [3, false]);
   });
 
   test("only on Windows, Plan limits says that the plugin's command needs Git", async () => {

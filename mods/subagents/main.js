@@ -24,6 +24,11 @@ import { Pace, Watch, processesOf, systemOf } from "./watch.js";
 const REFRESH_MS = 2000;
 const SECTIONS = "subagents.sections"; // Where Herdr keeps them, for every panel.
 
+/** The sections of every panel. Settings that can't be read are like none. */
+function savedSections() {
+  try { return readSections(shared(SECTIONS)); } catch { return readSections(); }
+}
+const isOn = (id, sections = savedSections()) => sections.some((each) => each.id === id && each.on);
 // Also true when the clock has gone back: the time would otherwise stay in the future, and nothing would be read until then.
 const isDue = (at) => Math.abs(Date.now() - at) >= REFRESH_MS;
 const flat = (node) => [node, ...node.children.flatMap(flat)];
@@ -71,8 +76,10 @@ export default class Subagents extends View {
   }
 
   refresh(cx) {
+    // Also while it's hidden, as another panel may have turned them off, and then no text may stay here.
+    if (this.sessions.showMessages(isOn("messages"))) this.update(cx);
+    if (this.isHidden()) return this.watch.stop();
     const all = panes(), tab = findTab(this.tab, all);
-    if (window()?.visible === false || (tab && focused()?.tab !== tab)) return this.watch.stop();
     this.readLimits(cx);
     // With the keyboard on this panel, it's still the last Claude shown.
     const pane = findClaude(tab, all, this.terminal), terminal = pane?.terminal;
@@ -90,8 +97,17 @@ export default class Subagents extends View {
       const result = await session.collector.collect(terminal);
       if (!result || this.closed) return; // Nothing new.
       session.take(result);
-      if (session === this.session) this.update(cx);
+      if (session !== this.session) return;
+      // It may have been hidden meanwhile. What another session said is dropped at once, and the rest takes a while.
+      const news = this.isHidden() ? false : session.collector.readMessages();
+      this.update(cx);
+      if (await news && !this.closed) this.update(cx);
     });
+  }
+
+  isHidden() {
+    const tab = findTab(this.tab, panes());
+    return window()?.visible === false || Boolean(tab && focused()?.tab !== tab);
   }
 
   /** Whether to read a session now: every 2 seconds, or on Windows when something changed. */
@@ -116,7 +132,7 @@ export default class Subagents extends View {
   /** Needs no session. The time alone changes what the section says, so it may redraw when the file is the same. */
   readLimits(cx) {
     const { limits } = this;
-    if (limits.reading || !isDue(limits.at) || !readSections(shared(SECTIONS)).some(({ id, on }) => id === "limits" && on)) return;
+    if (limits.reading || !isDue(limits.at) || !isOn("limits")) return;
     limits.at = Date.now();
     limits.reading = true;
     cx.spawn(async (cx) => {
@@ -147,16 +163,17 @@ export default class Subagents extends View {
     if (!this.size) return false;
     const { data, message, problem } = this.session, { zoom } = settings();
     const width = this.size.width / zoom, height = this.size.height / zoom;
-    const sections = readSections(shared(SECTIONS)), isOn = (id) => sections.some((each) => each.id === id && each.on);
+    const sections = savedSections(), shows = (id) => isOn(id, sections);
+    this.sessions.showMessages(shows("messages"));
     // Sections that are off are left out, so they never cause a redraw.
-    const agents = isOn("agents") ? (data ? this.describe(data) : { message, problem, ...this.help(problem) }) : null;
+    const agents = shows("agents") ? (data ? this.describe(data) : { message, problem, ...this.help(problem) }) : null;
     // Without a chart it always scrolls, which says nothing about the room for one.
     const was = Boolean(this.view?.agents?.tree) && this.view.whole;
     const view = {
       width, sections, agents,
       settingsOpen: this.settingsOpen,
-      limits: isOn("limits") ? { ...limits(this.limits.text, Date.now(), systemOf(window(), settings()) !== null), copied: this.copied?.command === INSTALL } : null,
-      usage: isOn("usage") ? { bars: usageBars(data ? this.models(data) : [], width), none: data ? "No tokens yet" : "No tokens to show" } : null,
+      limits: shows("limits") ? { ...limits(this.limits.text, Date.now(), systemOf(window(), settings()) !== null), copied: this.copied?.command === INSTALL } : null,
+      usage: shows("usage") ? { bars: usageBars(data ? this.models(data) : [], width), none: data ? "No tokens yet" : "No tokens to show" } : null,
       whole: scrollsWhole(height, this.above + this.below, agents?.tree ? place(agents.tree, width).height : 0, was),
     };
     const key = JSON.stringify(view);
@@ -230,7 +247,7 @@ export default class Subagents extends View {
 
   /** Saves what `fn` makes of the sections. Herdr then draws every panel again, this one too. */
   change(fn) {
-    const now = readSections(shared(SECTIONS)), next = fn(now);
+    const now = savedSections(), next = fn(now);
     if (next !== now) setShared(SECTIONS, next);
   }
 
@@ -253,6 +270,7 @@ export default class Subagents extends View {
       agents: (last) => this.agentsHead(agents, view.width, t, last),
       limits: (last) => plan(view.limits, view.width, t, settings().font_family ?? "JetBrains Mono", last, (command, cx) => this.copy(command, cx)),
       usage: (last) => usage(view.usage, t, last),
+      messages: (last) => head("Your messages", "", t, last),
     };
     // The button is at the top, whatever comes first there.
     const drawn = shown.map((id, i) => draw[id](i || settingsOpen ? [] : [button]).when(i > 0, (el) => el.border_t(1).border_color(t.border)));

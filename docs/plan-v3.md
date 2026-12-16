@@ -84,7 +84,7 @@ v3 was planned for macOS before the mod ran on Windows. Both now have the same s
 
 Windows' own tests only run on GitHub, so the branch has to be pushed as a draft pull request before this can be called done. That makes it public, and needs the user's OK. Nothing has been pushed.
 
-Until task 4, CONTRIBUTING's rule that no prompts may leave the scripts isn't right for this branch: `PROMPTS` and `reader.ps1 -Prompts` print what was typed. Nothing in the panel turns that on yet.
+Until task 4, CONTRIBUTING's rule that no prompts may leave the scripts isn't right for this branch: `PROMPTS` and `reader.ps1 -Prompts` print what was typed, once the section is turned on.
 
 ## Files
 
@@ -145,8 +145,9 @@ Points are in brackets. Total: 23.
 
 ### 3. Off by default [1]
 
-- [ ] Off on a new install, and for people with settings saved by v2, whose order and choices don't change.
-- [ ] With the section off, a test proves that nothing is read for it on either system. The collector does its part since task 1b. Turning it off drops the text.
+- [x] Off on a new install, and for people with settings saved by v2, whose order and choices don't change.
+- [x] With the section off, a test proves that nothing is read for it on either system. The collector does its part since task 1b. Turning it off drops the text in every open panel, also in hidden ones and for other tabs, within half a second.
+- [x] If the settings can't be read or are damaged, it's off. A hidden panel reads nothing.
 
 ### 4. Review and documentation [2]
 

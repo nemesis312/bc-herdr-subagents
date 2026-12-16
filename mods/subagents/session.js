@@ -38,6 +38,11 @@ export class Session {
     this.open = new Set(); // Callers whose "done" box is open.
   }
 
+  /** Turns reading what you typed on or off. Off, its text is dropped. True if that is a change. */
+  showMessages(on) {
+    return this.collector?.showMessages(on) ?? false;
+  }
+
   /** Takes a result of the collector. */
   take(result) {
     if (result.session && result.session.id !== this.id) {
@@ -61,6 +66,11 @@ export class Sessions {
   get(terminal) {
     if (this.all.get(terminal)?.waiting ?? true) this.all.set(terminal, new Session(terminal, this.newCollector));
     return this.all.get(terminal);
+  }
+
+  /** The same as a session's, for all of them. */
+  showMessages(on) {
+    return [...this.all.values()].filter((session) => session.showMessages(on)).length > 0;
   }
 
   /** Forgets the terminals without a pane. */
