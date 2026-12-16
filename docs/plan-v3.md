@@ -52,12 +52,13 @@ transcript (.jsonl) ──► │                                         ├─
 3. **On macOS it has its own script,** as branches do. On Windows it comes [with the refresh](#windows-too). If it fails or takes too long, only this section says so.
 4. **Only the main session's transcript.** A subagent's prompts are written by Claude, not by you.
 5. **The script picks the lines and passes on only the time, the kind and the text,** plus the number of images and whether the text is too long. Folders, images and command output stay in the shell. An image shows as "Image".
-6. **What isn't known to be yours is left out.** A line needs the `human` mark or must start as one of the known command forms. The mark is checked first, so a message in which you typed one of those tags is still a message. A tool's output that contains them doesn't count. A message that is wholly an `<hc from=…>` note is left out too: another terminal sent it.
-7. **Text is only ever text.** It is never run or turned into links, and control characters are removed, except line breaks and tabs. A paste shows without Claude Code's tags and the blank lines at the ends.
+6. **What isn't known to be yours is left out.** A line needs the `human` mark or must start as one of the known command forms. The mark is checked first, so a message in which you typed one of those tags is still a message. A tool's output that contains them doesn't count. A message that is wholly an `<hc from=…>` note is left out too, also pasted or with space around it: another terminal sent it.
+7. **Text is only ever text.** It is never run or turned into links, and control characters are removed, except line breaks and tabs. Direction controls and tag characters show as "�", so a text can't look like another one. Copy still gives them. A paste shows without Claude Code's tags and the blank lines at the ends.
 8. **Limits:** the latest 200 messages, and 10,000 bytes each as stored, where an accented letter or a line break takes 2. A longer one shows only its time and "Too long to show here", without Copy. That is the limit the current scanner already has, and no real message reached it.
-9. **The text stays in memory.** It isn't saved, logged or put in error messages.
-10. **It reads again only when the transcript changes,** with v2's rule for large files.
+9. **The text stays in memory.** It isn't saved, logged or put in error messages. Only a click on Copy puts it on the clipboard, and its start is also in the accessible name of its button.
+10. **It reads again only when the transcript changes,** with v2's rule for large files. One that can't be read is tried ever less often, up to every 5 minutes.
 11. **The history is the session's.** It survives a compaction and a resume. After `/clear` it starts again, because that is a new session, and that first `/clear` isn't listed. Messages undone with a rewind stay in the list.
+12. **Only this tab's session.** Programs started from a tab inherit its ID, so on macOS the process in front counts first, as on Windows. If nobody can tell which of several sessions is the tab's, none of them is read. [The reader](reader.md#which-session-is-the-terminals) has the rule.
 
 ### What the section says
 
@@ -69,6 +70,7 @@ transcript (.jsonl) ──► │                                         ├─
 | New message while one is open | The open one stays open |
 | Nothing typed yet | "Nothing typed in this session yet." |
 | No Claude in this tab | "No Claude Code session in this tab." |
+| Several that may be this tab's | "Can't tell which Claude Code session is this tab's." |
 | It can't be read, or nothing has the mark but there are messages that should | "Can't read your messages." The rest of the panel goes on |
 
 ### Windows too
@@ -82,7 +84,7 @@ v3 was planned for macOS before the mod ran on Windows. Both now have the same s
 - **A failure stays in the section.** Picking stops after 3 s or at any error, and the agents' lines are printed all the same. If a whole run fails, the next ones leave the messages out for a minute.
 - **The text isn't decoded on the way.** Both scripts give it with the escapes that the file has, so the limit of 10,000 bytes and the text are the same to the byte.
 
-Windows' own tests only run on GitHub, so the branch has to be pushed as a draft pull request before this can be called done. That makes it public, and needs the user's OK. Nothing has been pushed.
+Windows' own tests only run on GitHub, so the branch was pushed as a draft pull request. That made it public. `main` hasn't changed.
 
 Until task 4, CONTRIBUTING's rule that no prompts may leave the scripts isn't right for this branch: `PROMPTS` and `reader.ps1 -Prompts` print what was typed, once the section is turned on.
 
@@ -132,8 +134,8 @@ Points are in brackets. Total: 23.
 - [x] Turned on while nothing changed, the transcript is read once. Also covered: over 20 MB, a first load in parts, another session, `/clear`, a transcript that moves and a hidden panel.
 - [x] Messages that can't be read leave the agents alone.
 - [x] `reader.ps1`'s own functions give the same as the macOS script for the same made-up sessions. Checked with PowerShell 7 in Docker and a stand-in for Windows' JSON library: `prompts.test.js`, and 10,000 random sessions with no difference.
-- [ ] The same tests with the real reader on GitHub's Windows, with PowerShell 5.1 and Windows' JSON library. It needs a push as a draft pull request, and the user's OK.
-- [ ] Its speed on Windows. In Docker, on a Mac, picking adds about 0.05 s to a 20 MB transcript and 0.05 to 0.15 s to one of 75 MB. With the section off nothing changes.
+- [ ] The same tests with the real reader on GitHub's Windows, with PowerShell 5.1 and Windows' JSON library. They run on the draft pull request. The first run failed in two tests that expected what macOS does, which are fixed.
+- [ ] Its speed on Windows. In Docker, on a Mac, picking adds about 0.05 s to a 20 MB transcript and 0.05 to 0.15 s to one of 75 MB. With the section off nothing changes. `test/windows/speed.js` now times runs with and without the messages.
 
 ### 2. Show them [5]
 
@@ -148,7 +150,7 @@ Chosen while building it:
 - **A preview is cut at the height of two lines, without "…".** Herdr's kit can only put "…" after one line. Line breaks show as spaces.
 - **Several messages can be open.** If opening one closed another above it, the one you clicked would jump up.
 - **While the section is on, the whole panel scrolls,** and the chart has no scroll of its own. Otherwise opening a message would stretch the chart above it and push the message away.
-- **An open message stays listed** when newer ones push it out of the latest 5. "Show all 31" is in the heading, so it doesn't move. "Show last 5" closes what is open. With 200 messages it says "Show last 200", as there may be more.
+- **An open message stays listed** when newer ones push it out of the latest 5. "Show all 31" is in the heading, so it doesn't move. "Show all" closes nothing, and "Show last 5" closes what is open. With 200 messages it says "Show last 200", as there may be more.
 - **Times are "14:05" today and "Dec 5, 14:05" before,** by the computer's clock.
 - **An image alone, or a text that is too long, can't be clicked:** there is nothing more to show.
 
