@@ -68,8 +68,20 @@ function named(home, text) {
 
 /** The script looks in the user's own folder unless it's told otherwise, which only tests do. */
 const inHome = (home, args) => (home && args.includes("-File") && !args.includes("-UserHome") ? [...args, "-UserHome", home] : args);
+const PATIENT_MS = 120000;
+/** The panel gives the reader 9.5 s, and a PC that is busy or was just started can need most of that to start PowerShell.
+ *  Then "loading" is the right answer. So that no result here depends on how fast the PC is, the reader has far more time,
+ *  unless a test is about the limits: `limits` is true for all of them, or "branches" for only that of a branch's own run. */
 export class Reader extends WindowsReader {
-  constructor({ home, exec, ...options }) { super({ script: SCRIPT, pids, exec: (command, args, options) => exec(command, inHome(home, args), options), ...options }); }
+  constructor({ home, exec, limits = false, ...options }) {
+    super({ script: SCRIPT, pids, exec: (command, args, options) => exec(command, inHome(home, args), options), ...options });
+    this.limits = limits;
+    if (!limits) this.branches.apart.limit = PATIENT_MS;
+  }
+
+  refresh(terminal, options, second) {
+    return super.refresh(terminal, this.limits === true ? options : { ...options, timeLeft: () => PATIENT_MS }, second);
+  }
 }
 
 /** Like Herdr's exec(), and remembers what ran. `env` is only for tests of this reader. */
@@ -102,9 +114,9 @@ export const cantList = (session, broke) => async (command, args, options) => {
 /** How many runs two refreshes of a session with one agent take, at least. */
 export const TWO_REFRESHES = 2;
 
-/** Runs the script, and gives its exit code and all it printed. */
-export const run = (home, ...args) => new Promise((done) => execFile(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", SCRIPT, "-UserHome", home, ...args],
-  { timeout: 60000, windowsHide: true, maxBuffer: 8 << 20 }, (error, stdout, stderr) => done({ code: error ? error.code : 0, stdout, stderr })));
+/** Runs the script, and gives its exit code and all it printed. It has all the time it needs, unless `args` says otherwise. */
+export const run = (home, ...args) => new Promise((done) => execFile(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", SCRIPT, "-UserHome", home, ...(args.includes("-Budget") ? [] : ["-Budget", PATIENT_MS]), ...args],
+  { timeout: PATIENT_MS, windowsHide: true, maxBuffer: 8 << 20 }, (error, stdout, stderr) => done({ code: error ? error.code : 0, stdout, stderr })));
 
 /** Every line about a session, with all its transcripts read. Branches have their own tests. It doesn't say which process
  *  is in front, so the script looks for every Claude in the terminal. */

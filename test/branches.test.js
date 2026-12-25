@@ -12,6 +12,7 @@ import { buildTree } from "../mods/subagents/model.js";
 import { MacReader } from "../mods/subagents/reader-mac.js";
 import { BRANCH, LIST } from "../mods/subagents/script.js";
 import { CANT_LOCK, NAMES, lock, lookUp, unlock } from "./system.js";
+import { areSoon } from "./timing.js";
 
 const SECRET = "s3cret-folder";
 const TRANSCRIPT = "./-p/session.jsonl";
@@ -136,16 +137,8 @@ test("huge lines don't slow it down", async () => {
     numbers: [line({ data: Array(5e5).fill(1), cwd })],
     backslashes: [line({ text: "\\".repeat(5e5), cwd })],
   };
-  // Most of the time goes into starting the program, which takes several times longer while the computer is busy. So each
-  // is timed three times in turns with a small transcript, and the best of each counts.
-  const best = { small: Infinity };
-  for (let n = 0; n < 3; n++) for (const [name, content] of [["small", [line({ cwd })]], ...Object.entries(cases)]) {
-    transcript(...content);
-    const started = performance.now();
-    assert.equal((await run()).stdout, "main\n", name);
-    best[name] = Math.min(best[name] ?? Infinity, performance.now() - started);
-  }
-  for (const name of Object.keys(cases)) assert.ok(best[name] < Math.max(1500, 2.5 * best.small), `${name}: ${best[name]} ms, and ${best.small} ms for a small one`);
+  const see = (name, content) => async () => { transcript(...content); assert.equal((await run()).stdout, "main\n", name); };
+  await areSoon({ small: see("small", [line({ cwd })]), ...Object.fromEntries(Object.entries(cases).map(([name, content]) => [name, see(name, content)])) }, (usual) => Math.max(1500, 2.5 * usual));
 });
 
 test("the folder never appears in the output or in an error", async () => {

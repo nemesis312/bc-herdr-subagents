@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Collector } from "../mods/subagents/collect.js";
 import { POWERSHELL, WHY, WindowsReader, describe } from "../mods/subagents/reader-windows.js";
+import { areSoon } from "./timing.js";
 import { NEW, OLD, PROJECT, SECRET, SIDE, START, asked, calls, folder, home, lines, lookups, main, meta, outputs, register, said, tokens, tool, transcript, usage, write } from "./made-up.js";
 
 const WINDOWS = process.platform === "win32", real = { skip: !WINDOWS && "it needs Windows" };
@@ -120,6 +121,33 @@ test("a transcript that was moved is read in the same refresh, and nothing is re
   state.answer = () => { runs++; return text(...list.map((line) => line.replace("6:5:4", "7:6:4")), META); };
   await state.collect();
   assert.equal(runs, 5, "a file that can't be found doesn't keep it running");
+});
+
+test("a first start that takes nearly all the time is followed by a run with all of it", async () => {
+  const state = fake(), { exec } = state.reader;
+  let slow = 8600;
+  state.reader.exec = (...args) => { state.now += slow; slow = 0; return exec(...args); };
+  state.answer = ({ "-Budget": budget }) => (budget < 3000 ? text(...LIST, META, read(`${AGENT}.jsonl`), "I") : text(...ALL));
+  assert.deepEqual([await state.collect(), state.collector.left.more], [{ state: "loading" }, true]);
+  assert.equal((await state.collect()).state, "ok");
+  assert.deepEqual([state.checks, state.runs.map(({ given }) => given["-Budget"])], [1, ["1", "8500"]]);
+});
+
+test("without time for a second run, an agent whose transcript moved isn't shown without its tokens", async () => {
+  const state = fake(), moved = LIST.map((line) => line.replace(/^(F 6:5:4) .*$/, `$1 ./-p/${OLD}/subagents/agent-a1.jsonl`));
+  state.answer = () => text(...ALL);
+  const first = await state.collect();
+  let slow = 7000;
+  state.answer = (given) => {
+    state.now += slow;
+    // The script takes it for the one it read, until it's told otherwise.
+    return text(...moved, ...(given["-Again"] === "4" ? [read(`./-p/${OLD}/subagents/agent-a1.jsonl`)] : []));
+  };
+  assert.equal(await state.collect(), first, "what was there stays");
+  assert.equal(state.collector.left.failed, true, "so it's tried again soon");
+  slow = 0;
+  const { state: is, agents: [agent] } = await state.collect();
+  assert.deepEqual([is, agent.reply.model], ["ok", "claude-a"]);
 });
 
 const hex = (n) => (0xa000000000000000n + BigInt(n)).toString(16) + "f";
@@ -589,6 +617,19 @@ test("real: a run stops before its time is over, and keeps what it read", real, 
   assert.deepEqual(calls.slice(2), ["list", [`./${PROJECT}/${NEW}.jsonl`]]);
 });
 
+test("real: the time that PowerShell takes to start counts, so a run ends before it's stopped", real, async () => {
+  register(claude());
+  main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1))));
+  meta("a1");
+  transcript("a1", lines(said("msg_3", 1, usage(2))));
+  // As a slow start: the process exists for 4 s before it gets to the script.
+  const after = async (budget) => (await exec(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command",
+    `[Threading.Thread]::Sleep(4000); & '${SCRIPT.replaceAll("'", "''")}' -Foreground ${claude().pid} -Budget ${budget} -UserHome '${home.replaceAll("'", "''")}'`], { timeout: 120000 })).stdout.split("\n").filter((line) => /^[TI]/.test(line)).length;
+  assert.equal(await after(120000), 2, "both transcripts");
+  assert.equal(await after(4000), 2, "one, and that there was no time for the other");
+  assert.match(outputs.at(-1), /^I$/m);
+});
+
 test("real: what a run had no time for goes first in the next one, though a smaller file changed", real, async () => {
   register(claude());
   main(lines(said("msg_1", 1, usage(1)), said("msg_2", 1, usage(1))));
@@ -643,10 +684,10 @@ async function look(one, two) {
   main(lines({ ...asked(1, "Go"), cwd: one }));
   meta("a1");
   transcript("a1", lines({ ...asked(1, "Go"), cwd: two }));
-  const started = performance.now(), { stdout, stderr } = await run(home, "-Foreground", claude().pid);
+  const { stdout, stderr } = await run(home, "-Foreground", claude().pid);
   assert.equal(stderr, "");
   const rows = stdout.split("\n").filter((line) => line.startsWith("B\t")).map((line) => line.split("\t").slice(2));
-  return { rows, ms: performance.now() - started, stdout };
+  return { rows, stdout };
 }
 
 test("real: branches of several agents in one run, with every way to write a worktree's folder", real, async () => {
@@ -674,58 +715,59 @@ test("real: a branch changes though nothing else does", real, async () => {
   assert.equal(await branch(), "next");
 });
 
-// An address that nobody has: Windows waits some 20 s for an answer.
-const SILENT = "\\\\192.0.2.1\\share";
+// An address that nobody has: Windows waits 21 s for an answer. But it remembers that for a while, and then says no at
+// once, so each look has to get another address.
+let addresses = 0;
+const silent = () => `\\\\192.0.2.${++addresses}\\share`;
+const noWait = (usual) => usual + 10000; // For areSoon().
 test("real: a network folder that doesn't answer doesn't hold up the rest", real, async () => {
   const one = repo("one", "main");
-  const usual = (await look(one, one)).ms;
-  const { rows, ms } = await look(one, `${SILENT}\\app`);
-  assert.deepEqual(rows, [["0", "main"], ["6", ""]]);
-  assert.ok(ms < usual + 1500, `${ms} and ${usual}`);
+  await areSoon({ small: () => look(one, one), away: async () => assert.deepEqual((await look(one, `${silent()}\\app`)).rows, [["0", "main"], ["6", ""]]) }, noWait);
 
   // The same through the collector: its own run is stopped, and only that branch is missing.
-  const started = performance.now(), result = await collector().collect("t1c");
-  assert.ok(performance.now() - started < usual + 1500);
+  const result = await collector({ limits: "branches" }).collect("t1c");
   assert.deepEqual([result.state, result.main.branch, result.agents[0].branch], ["ok", "main", null]);
-  await Promise.all(lookups);
   assert.equal(lookups.length, 1);
-  assert.ok(performance.now() - started < 8000, "it was stopped");
+  assert.equal(await Promise.race([lookups[0], "still looking"]), "still looking", "nothing waits for it");
+  assert.equal((await lookups[0]).stdout, "", "it was stopped before Windows gave up");
 });
 
 test("real: a repo can't send the user to another computer", real, async () => {
   const one = repo("one", "main");
   mkdirSync(join(home, "trap"));
-  for (const to of [`${SILENT}\\x`, "//192.0.2.1/share/x", "\\\\.\\pipe\\x"]) {
-    writeFileSync(join(home, "trap/.git"), `gitdir: ${to}\n`);
-    const { rows, ms } = await look(one, join(home, "trap"));
-    assert.deepEqual(rows, [["0", "main"], ["0", ""]], to);
-    assert.ok(ms < 5000, `${ms}`);
-  }
+  const to = { "another computer": () => `${silent()}\\x`, "the same with slashes": () => `${silent()}\\x`.replaceAll("\\", "/"), "a pipe": () => "\\\\.\\pipe\\x" };
+  await areSoon({ small: () => look(one, one), ...Object.fromEntries(Object.entries(to).map(([name, path]) => [name, async () => {
+    writeFileSync(join(home, "trap/.git"), `gitdir: ${path()}\n`);
+    assert.deepEqual((await look(one, join(home, "trap"))).rows, [["0", "main"], ["0", ""]], name);
+  }])) }, noWait);
 });
 
 test("real: no link in a repo leads to another computer", real, async () => {
   const one = repo("one", "main"), at = (...parts) => join(home, "trap", ...parts);
-  // A folder that links to the network in the middle of the way, and one that a junction hides.
-  symlinkSync(SILENT, join(home, "away"), "dir");
-  symlinkSync(join(home, "away"), join(home, "hidden"), "junction");
+  let nobody;
   const traps = {
-    ".git is a link to a folder": () => symlinkSync(`${SILENT}\\x`, at(".git"), "dir"),
-    ".git is a link to a file": () => symlinkSync(`${SILENT}\\x`, at(".git"), "file"),
+    ".git is a link to a folder": () => symlinkSync(`${nobody}\\x`, at(".git"), "dir"),
+    ".git is a link to a file": () => symlinkSync(`${nobody}\\x`, at(".git"), "file"),
     ".git is a link to a link": () => symlinkSync(join(home, "away"), at(".git"), "dir"),
-    "HEAD is a link": () => { mkdirSync(at(".git")); symlinkSync(`${SILENT}\\HEAD`, at(".git/HEAD"), "file"); },
+    "HEAD is a link": () => { mkdirSync(at(".git")); symlinkSync(`${nobody}\\HEAD`, at(".git/HEAD"), "file"); },
     "gitdir: goes through a link": () => writeFileSync(at(".git"), `gitdir: ${join(home, "away", "x")}\n`),
     "gitdir: goes through a relative path to a link": () => writeFileSync(at(".git"), "gitdir: ../away/x\n"),
     "gitdir: goes through a junction to a link": () => writeFileSync(at(".git"), `gitdir: ${join(home, "hidden", "x")}\n`),
-    "gitdir: leads to a HEAD that is a link": () => { mkdirSync(at("data")); symlinkSync(`${SILENT}\\HEAD`, at("data/HEAD"), "file"); writeFileSync(at(".git"), "gitdir: data\n"); },
+    "gitdir: leads to a HEAD that is a link": () => { mkdirSync(at("data")); symlinkSync(`${nobody}\\HEAD`, at("data/HEAD"), "file"); writeFileSync(at(".git"), "gitdir: data\n"); },
   };
-  const usual = (await look(one, one)).ms;
-  for (const [name, set] of Object.entries(traps)) {
-    rmSync(at(), { recursive: true, force: true });
+  const lay = async (name) => {
+    for (const path of ["trap", "away", "hidden"]) rmSync(join(home, path), { recursive: true, force: true });
+    nobody = silent();
+    // A folder that links to the network in the middle of the way, and one that a junction hides.
+    symlinkSync(nobody, join(home, "away"), "dir");
+    symlinkSync(join(home, "away"), join(home, "hidden"), "junction");
     mkdirSync(at());
-    set();
-    const { rows, ms } = await look(one, at());
-    assert.deepEqual(rows, [["0", "main"], ["0", ""]], name);
-    assert.ok(ms < usual + 1500, `${name}: ${ms} and ${usual}`);
+    traps[name]();
+    assert.deepEqual((await look(one, at())).rows, [["0", "main"], ["0", ""]], name);
+  };
+  await areSoon({ small: () => look(one, one), ...Object.fromEntries(Object.keys(traps).map((name) => [name, () => lay(name)])) }, noWait);
+  for (const name of Object.keys(traps)) {
+    await lay(name);
     let now = Date.now();
     const c = collector({ now: () => now });
     for (let i = 0; i < 3; i++) { assert.equal((await c.collect("t1c")).agents[0].branch, null, name); now += 1000; }
@@ -880,12 +922,12 @@ test("real: no prompt, folder, computer or user name leaves the script", real, a
   register(print(), { cwd: at, sessionId: SIDE, pidDomain: `win32:${hostname()}` });
   write(`${folder(NEW, project)}.jsonl`, lines({ ...asked(1, `prompt ${SECRET}`), cwd: at }, { ...said("msg_1", 2, usage(1), tool("Bash", { command: SECRET, file_path: SECRET })), cwd: at }));
   write(`${folder(NEW, project)}/subagents/agent-a1.meta.json`, JSON.stringify({ agentType: "Explore", description: "Task", worktreePath: at }));
-  const file = write(`${folder(NEW, project)}/subagents/agent-a1.jsonl`, lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${SILENT}\\${SECRET}` }));
+  const file = write(`${folder(NEW, project)}/subagents/agent-a1.jsonl`, lines({ ...said("msg_2", 2, usage(1), tool("Edit", { file_path: join(at, "a.js") })), cwd: `${silent()}\\${SECRET}` }));
   const all = [], see = async (...args) => { const { code, stdout, stderr } = await run(home, ...args); all.push(stdout + stderr); return code; };
   const { own } = pids("t1c"), front = ["-Foreground", claude().pid, "-Terminal", own];
   assert.equal(await see(...front), 0);
   assert.equal(await see("-Terminal", own), 0);
-  for (const bad of [`gitdir: ${SILENT}\\${SECRET}`, `gitdir: /${SECRET}`, SECRET]) {
+  for (const bad of [`gitdir: ${silent()}\\${SECRET}`, `gitdir: /${SECRET}`, SECRET]) {
     writeFileSync(join(at, ".git"), bad);
     assert.equal(await see(...front), 0);
     assert.equal(await see(...front, "-Branch", markOf(join(home, ".claude", `${folder(NEW, project)}.jsonl`))), 0);
